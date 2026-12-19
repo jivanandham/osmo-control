@@ -203,43 +203,50 @@ final class SubjectTracker: ObservableObject {
         guard let store, store.isReady else { return }
         state = .calibrating
         store.clearTracking()
-        let step = 8.0 // degrees
         calibration = Task { @MainActor [weak self] in
-            func pause(_ seconds: Double) async -> Bool {
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                return !Task.isCancelled
-            }
-            /// Where the subject is once the picture has caught up with the move.
-            func position() async -> CGPoint? {
-                for _ in 0..<10 {
-                    if let self, let c = self.center, Date().timeIntervalSince(self.lastSeen) < 0.3 { return c }
-                    guard await pause(0.1) else { return nil }
-                }
-                return nil
-            }
-            func move(pan: Double, tilt: Double) {
-                self?.store?.rotate(yaw: pan, pitch: tilt, roll: 0, duration: 0.5, mode: .relative)
-            }
-
-            guard await pause(0.3), let p0 = await position() else { return self?.calibrationFailed() ?? () }
-            move(pan: step, tilt: 0)
-            guard await pause(1.1), let p1 = await position() else { move(pan: -step, tilt: 0); return self?.calibrationFailed() ?? () }
-            move(pan: -step, tilt: 0)
-            guard await pause(1.1), let p2 = await position() else { return self?.calibrationFailed() ?? () }
-            move(pan: 0, tilt: step)
-            guard await pause(1.1), let p3 = await position() else { move(pan: 0, tilt: -step); return self?.calibrationFailed() ?? () }
-            move(pan: 0, tilt: -step)
-            guard await pause(0.9), let self else { return }
-
-            let measured = Response(xPerPan: Double(p1.x - p0.x) / step, xPerTilt: Double(p3.x - p2.x) / step,
-                                    yPerPan: Double(p1.y - p0.y) / step, yPerTilt: Double(p3.y - p2.y) / step)
-            // Expect roughly 1/60 of the picture per degree; refuse if the moves didn't register.
-            guard abs(measured.determinant) > 0.00006 else { return self.calibrationFailed() }
-            self.response = measured
-            self.learned[key] = measured
-            self.calibration = nil
-            self.state = .tracking
+            await self?.runCalibration(key: key)
         }
+    }
+
+    private func runCalibration(key: String) async {
+        let step = 8.0 // degrees
+        guard await pause(0.3), let p0 = await settledPosition() else { return calibrationFailed() }
+        nudge(pan: step, tilt: 0)
+        guard await pause(1.1), let p1 = await settledPosition() else { nudge(pan: -step, tilt: 0); return calibrationFailed() }
+        nudge(pan: -step, tilt: 0)
+        guard await pause(1.1), let p2 = await settledPosition() else { return calibrationFailed() }
+        nudge(pan: 0, tilt: step)
+        guard await pause(1.1), let p3 = await settledPosition() else { nudge(pan: 0, tilt: -step); return calibrationFailed() }
+        nudge(pan: 0, tilt: -step)
+        guard await pause(0.9) else { return }
+
+        let measured = Response(xPerPan: Double(p1.x - p0.x) / step, xPerTilt: Double(p3.x - p2.x) / step,
+                                yPerPan: Double(p1.y - p0.y) / step, yPerTilt: Double(p3.y - p2.y) / step)
+        // Expect roughly 1/60 of the picture per degree; refuse if the moves didn't register.
+        guard abs(measured.determinant) > 0.00006 else { return calibrationFailed() }
+        response = measured
+        learned[key] = measured
+        calibration = nil
+        state = .tracking
+    }
+
+    /// False if the calibration was cancelled meanwhile.
+    private func pause(_ seconds: Double) async -> Bool {
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        return !Task.isCancelled
+    }
+
+    /// Where the subject is once the picture has caught up with the move.
+    private func settledPosition() async -> CGPoint? {
+        for _ in 0..<10 {
+            if let c = center, Date().timeIntervalSince(lastSeen) < 0.3 { return c }
+            guard await pause(0.1) else { return nil }
+        }
+        return nil
+    }
+
+    private func nudge(pan: Double, tilt: Double) {
+        store?.rotate(yaw: pan, pitch: tilt, roll: 0, duration: 0.5, mode: .relative)
     }
 
     private func calibrationFailed() {
