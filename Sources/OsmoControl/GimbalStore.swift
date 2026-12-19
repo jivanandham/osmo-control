@@ -56,6 +56,18 @@ final class GimbalStore: ObservableObject {
         GimbalOrientation(rawValue: UserDefaults.standard.string(forKey: "orientation") ?? "") ?? .landscape {
         didSet { UserDefaults.standard.set(orientation.rawValue, forKey: "orientation") }
     }
+    /// Some firmware reads the second and third angle fields the other way round:
+    /// tilting then rolls the phone and the portrait switch nods it up and down.
+    @Published var swapTiltAndRoll: Bool = UserDefaults.standard.bool(forKey: "swapTiltAndRoll") {
+        didSet { UserDefaults.standard.set(swapTiltAndRoll, forKey: "swapTiltAndRoll") }
+    }
+    /// Which way the phone turns for portrait (roll +90° or −90°).
+    @Published var portraitCounterClockwise: Bool = UserDefaults.standard.bool(forKey: "portraitCCW") {
+        didSet { UserDefaults.standard.set(portraitCounterClockwise, forKey: "portraitCCW") }
+    }
+    private var orientationRoll: Double {
+        orientation == .portrait ? (portraitCounterClockwise ? -90 : 90) : 0
+    }
 
     // Timed pan
     @Published private(set) var timedPanRemaining: TimeInterval?
@@ -171,13 +183,19 @@ final class GimbalStore: ObservableObject {
 
     func rotate(yaw: Double, pitch: Double, roll: Double, duration: TimeInterval, mode: RotationMode) {
         cancelTimedPan()
-        send(GimbalProtocol.rotate(yaw: yaw, pitch: pitch, roll: roll, duration: duration,
-                                   mode: mode, sequence: bluetooth.nextSequence()))
+        send(frame(yaw: yaw, pitch: pitch, roll: roll, duration: duration, mode: mode))
+    }
+
+    /// Every move goes through here so the axis settings apply everywhere.
+    private func frame(yaw: Double, pitch: Double, roll: Double, duration: TimeInterval,
+                       mode: RotationMode) -> DUMLFrame {
+        GimbalProtocol.rotate(yaw: yaw, pitch: swapTiltAndRoll ? roll : pitch, roll: swapTiltAndRoll ? pitch : roll,
+                              duration: duration, mode: mode, sequence: bluetooth.nextSequence())
     }
 
     func recenter() {
         cancelTimedPan()
-        send(GimbalProtocol.recenter(duration: 1.0, orientation: orientation, sequence: bluetooth.nextSequence()))
+        send(frame(yaw: 0, pitch: 0, roll: orientationRoll, duration: 1.0, mode: .absolute))
     }
 
     /// Turns the phone between landscape and portrait (roll 0° / 90°) and recenters pan and tilt.
@@ -189,7 +207,25 @@ final class GimbalStore: ObservableObject {
         }
         orientation = new
         append(.info, "Switching to \(new.title.lowercased())")
-        send(GimbalProtocol.orientation(new, sequence: bluetooth.nextSequence()))
+        send(frame(yaw: 0, pitch: 0, roll: orientationRoll, duration: 1.2, mode: .absolute))
+    }
+
+    enum TestAxis { case tilt, roll }
+
+    /// Nudges one axis 20° and back, so the user can see which motor answers.
+    func testAxis(_ axis: TestAxis) {
+        cancelTimedPan()
+        guard isReady else { return append(.info, "Connect the gimbal to test the motors") }
+        let angle = 20.0
+        append(.info, axis == .tilt ? "Testing tilt: the phone should nod up and down"
+                                    : "Testing roll: the phone should turn sideways")
+        send(frame(yaw: 0, pitch: axis == .tilt ? angle : 0, roll: axis == .roll ? angle : 0,
+                   duration: 0.6, mode: .relative))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self else { return }
+            self.send(self.frame(yaw: 0, pitch: axis == .tilt ? -angle : 0, roll: axis == .roll ? -angle : 0,
+                                 duration: 0.6, mode: .relative))
+        }
     }
 
     func toggleOrientation() { setOrientation(orientation.toggled) }
@@ -210,9 +246,8 @@ final class GimbalStore: ObservableObject {
                 let remaining = end.timeIntervalSinceNow
                 if remaining <= 0 { break }
                 self.timedPanRemaining = remaining
-                self.send(GimbalProtocol.rotate(yaw: yawSpeed, pitch: pitchSpeed, roll: 0,
-                                                duration: min(0.5, remaining), mode: .speed,
-                                                sequence: self.bluetooth.nextSequence()), logIt: false)
+                self.send(self.frame(yaw: yawSpeed, pitch: pitchSpeed, roll: 0,
+                                     duration: min(0.5, remaining), mode: .speed), logIt: false)
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
             guard let self else { return }
@@ -280,8 +315,7 @@ final class GimbalStore: ObservableObject {
         if moving {
             if timedPanTask != nil { cancelTimedPan() }
             // Short duration acts as a dead-man switch if the app stops sending.
-            send(GimbalProtocol.rotate(yaw: output.yaw, pitch: output.pitch, roll: output.roll,
-                                       duration: 0.3, mode: .speed, sequence: bluetooth.nextSequence()),
+            send(frame(yaw: output.yaw, pitch: output.pitch, roll: output.roll, duration: 0.3, mode: .speed),
                  logIt: false)
         } else if wasMoving {
             send(GimbalProtocol.stop(sequence: bluetooth.nextSequence()), logIt: false)
