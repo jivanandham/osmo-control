@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import OsmoKit
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
