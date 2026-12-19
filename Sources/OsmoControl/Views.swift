@@ -7,6 +7,24 @@ import SwiftUI
 // @State is a macro whose plugin ships only with Xcode, and this keeps the app buildable with
 // just the Command Line Tools.
 
+/// A slider that snaps to `step` without drawing tick marks.
+struct SnapSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+
+    var body: some View {
+        Slider(value: Binding(get: { value },
+                              set: { value = min(range.upperBound, max(range.lowerBound, ($0 / step).rounded() * step)) }),
+               in: range)
+    }
+}
+
+extension View {
+    /// Left-aligned section footers read better than the default for longer notes.
+    func footerText() -> some View { frame(maxWidth: .infinity, alignment: .leading) }
+}
+
 // MARK: - Navigation
 
 enum Page: String, CaseIterable, Identifiable {
@@ -342,7 +360,7 @@ struct ControlPage: View {
                 LabeledContent {
                     HStack {
                         Image(systemName: "tortoise").foregroundStyle(.secondary)
-                        Slider(value: $store.maxSpeed, in: 5...180, step: 5)
+                        SnapSlider(value: $store.maxSpeed, range: 5...180, step: 5)
                         Image(systemName: "hare").foregroundStyle(.secondary)
                     }
                 } label: {
@@ -362,7 +380,7 @@ struct ControlPage: View {
                 AngleSlider(title: "Roll", value: $move.roll, range: -45...45)
                 LabeledContent("Duration") {
                     HStack {
-                        Slider(value: $move.duration, in: 0.5...GimbalProtocol.maxDuration, step: 0.5)
+                        SnapSlider(value: $move.duration, range: 0.5...GimbalProtocol.maxDuration, step: 0.5)
                         Text(String(format: "%.1f s", move.duration)).monospacedDigit().frame(width: 48, alignment: .trailing)
                     }
                 }
@@ -390,7 +408,7 @@ struct AngleSlider: View {
     var body: some View {
         LabeledContent(title) {
             HStack {
-                Slider(value: $value, in: range, step: 1)
+                SnapSlider(value: $value, range: range, step: 1)
                 Text("\(Int(value))°").monospacedDigit().frame(width: 48, alignment: .trailing)
             }
         }
@@ -419,6 +437,7 @@ struct RoundAction: View {
 
 /// Camera-style shutter: white ring around a red disc.
 struct ShutterButton: View {
+    var showsTitle = true
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
@@ -431,10 +450,11 @@ struct ShutterButton: View {
                 }
                 .frame(width: 60, height: 60)
                 .opacity(isEnabled ? 1 : 0.35)
-                Text("Shutter").font(.caption).foregroundStyle(.secondary)
+                if showsTitle { Text("Shutter").font(.caption).foregroundStyle(.secondary) }
             }
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Shutter")
     }
 }
 
@@ -518,14 +538,14 @@ struct TimelapsePage: View {
                 AngleSlider(title: "Tilt", value: $model.tilt, range: -90...90)
                 LabeledContent("Duration") {
                     HStack {
-                        Slider(value: $model.minutes, in: 0.5...30, step: 0.5)
+                        SnapSlider(value: $model.minutes, range: 0.5...30, step: 0.5)
                         Text(durationText).monospacedDigit().frame(width: 60, alignment: .trailing)
                     }
                 }
             } header: {
                 Text("Motion")
             } footer: {
-                Text(String(format: "The gimbal moves %.2f° per second.", abs(model.degrees) / seconds))
+                Text(String(format: "The gimbal moves %.2f° per second.", abs(model.degrees) / seconds)).footerText()
             }
 
             Section {
@@ -540,6 +560,7 @@ struct TimelapsePage: View {
                 Text(phone.readyDevice == nil
                      ? "Connect your phone by USB to take photos automatically."
                      : "About \(Int(seconds / model.photoInterval)) photos with \(phone.device?.displayName ?? "your phone").")
+                    .footerText()
             }
 
             Section {
@@ -571,7 +592,7 @@ struct TimelapsePage: View {
                     }
                 }
             } footer: {
-                if !store.isReady { Text("Connect the gimbal to start.") }
+                if !store.isReady { Text("Connect the gimbal to start.").footerText() }
             }
         }
         .formStyle(.grouped)
@@ -614,7 +635,7 @@ struct CameraPage: View {
                 HStack {
                     Text("Shutter")
                     Spacer()
-                    ShutterButton { phone.shutter() }
+                    ShutterButton(showsTitle: false) { phone.shutter() }
                         .help("Take photo / start or stop video (P)")
                 }
                 Toggle("Keep phone screen on", isOn: Binding(get: { model.keepAwake },
@@ -646,7 +667,7 @@ struct CameraPage: View {
             } header: {
                 Text("Live View")
             } footer: {
-                Text("“Phone screen” lets you use the camera app with your mouse. “Camera only” can't run while the camera app is open. Recordings go to Movies › Osmo Control.")
+                Text("“Phone screen” lets you use the camera app with your mouse. “Camera only” can't run while the camera app is open. Recordings go to Movies › Osmo Control.").footerText()
             }
             .disabled(phone.readyDevice == nil || phone.scrcpyPath == nil)
 
@@ -667,7 +688,7 @@ struct CameraPage: View {
             } header: {
                 Text("Photos")
             } footer: {
-                Text("Saved to Pictures › Osmo Control.")
+                Text("Saved to Pictures › Osmo Control.").footerText()
             }
 
             if let message = phone.lastMessage {
@@ -702,7 +723,7 @@ struct CameraPage: View {
         } header: {
             Text("Set Up Your Phone")
         } footer: {
-            Text(statusFooter)
+            Text(statusFooter).footerText()
         }
     }
 

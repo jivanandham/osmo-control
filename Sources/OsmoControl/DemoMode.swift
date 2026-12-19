@@ -24,8 +24,11 @@ enum DemoMode {
     @MainActor
     static func scheduleSnapshot() {
         guard let path = snapshotPath else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            let window = NSApp.windows.first { $0.isVisible && $0.canBecomeMain } ?? NSApp.windows.first { $0.isVisible }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            let visible = NSApp.windows.filter { $0.isVisible }
+            let window = page == "settings"
+                ? visible.first { !$0.styleMask.contains(.resizable) || $0.title.localizedCaseInsensitiveContains("settings") }
+                : visible.first { $0.canBecomeMain } ?? visible.first
             guard let window else { exit(2) }
             if window.styleMask.contains(.resizable) {
                 window.setFrame(NSRect(x: 80, y: 80, width: 1040, height: 720), display: true)
