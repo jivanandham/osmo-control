@@ -59,17 +59,8 @@ public enum GimbalProtocol {
     }
 
     /// Return to the neutral position (yaw 0, pitch 0, roll 0).
-    /// Pan and tilt back to centre. `orientation` keeps the phone in portrait if it was turned.
-    public static func recenter(duration: TimeInterval = 1.0, orientation: GimbalOrientation = .landscape,
-                                sequence: UInt16) -> DUMLFrame {
-        rotate(yaw: 0, pitch: 0, roll: orientation.roll, duration: duration, mode: .absolute, sequence: sequence)
-    }
-
-    /// Turns the phone between landscape and portrait with the roll motor (absolute roll 0° or 90°).
-    /// DJI's own app has no documented command for this, so it uses the plain rotate command.
-    public static func orientation(_ orientation: GimbalOrientation, duration: TimeInterval = 1.2,
-                                   sequence: UInt16) -> DUMLFrame {
-        rotate(yaw: 0, pitch: 0, roll: orientation.roll, duration: duration, mode: .absolute, sequence: sequence)
+    public static func recenter(duration: TimeInterval = 1.0, sequence: UInt16) -> DUMLFrame {
+        rotate(yaw: 0, pitch: 0, roll: 0, duration: duration, mode: .absolute, sequence: sequence)
     }
 
     /// Zero speed: stops any motion started with a speed command.
@@ -107,17 +98,4 @@ public enum GimbalTelemetry: Equatable {
             return nil
         }
     }
-}
-
-/// Which way the phone faces in the clamp.
-public enum GimbalOrientation: String, CaseIterable, Sendable {
-    case landscape
-    case portrait
-
-    /// Absolute roll angle in degrees for this orientation.
-    public var roll: Double { self == .portrait ? 90 : 0 }
-
-    public var toggled: GimbalOrientation { self == .portrait ? .landscape : .portrait }
-
-    public var title: String { self == .portrait ? "Portrait" : "Landscape" }
 }

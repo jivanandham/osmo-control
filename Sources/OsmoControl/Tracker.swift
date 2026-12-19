@@ -162,9 +162,9 @@ final class SubjectTracker: ObservableObject {
         var yaw = Double(point.x - 0.5) * fovX   // + : subject is right of centre
         var pitch = Double(point.y - 0.5) * fovY // + : subject is above centre (Vision's y points up)
 
-        // The picture is sideways to the world when its shape doesn't match the gimbal's orientation
+        // A tall picture from a landscape phone is sideways to the world
         // (e.g. a portrait-locked camera app while the phone is landscape).
-        let sideways = portraitImage != (store.orientation == .portrait)
+        let sideways = portraitImage
         if sideways != swapAxes { (yaw, pitch) = (pitch, -yaw) }
 
         // The front camera looks the other way, so both directions flip.

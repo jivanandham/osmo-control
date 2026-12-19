@@ -83,23 +83,6 @@ struct ControlColumn: View {
                         RoundAction(title: "Stop", icon: "stop.fill") { store.stopMotion() }
                             .help("Stop (Esc)")
                     }
-                    Picker("Orientation", selection: Binding(get: { store.orientation },
-                                                             set: { store.setOrientation($0) })) {
-                        Label("Landscape", systemImage: "rectangle").tag(GimbalOrientation.landscape)
-                        Label("Portrait", systemImage: "rectangle.portrait").tag(GimbalOrientation.portrait)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 240)
-                    .disabled(!store.isReady)
-                    .help("Turn the phone with the roll motor (O)")
-                    if store.orientation == .portrait {
-                        OpenSettingsButton(tab: .general) {
-                            Text("Moving the wrong way? Adjust in Settings…").font(.caption)
-                        }
-                        .buttonStyle(.link)
-                        .padding(.top, -14)
-                    }
                     Picker("Camera mode", selection: Binding(get: { phone.videoMode },
                                                              set: { phone.openCamera(video: $0) })) {
                         Text("Photo").tag(false)
@@ -982,34 +965,11 @@ struct GeneralSettings: View {
                 Toggle("Control with the keyboard", isOn: $store.keyboardEnabled)
                 Toggle("Show all Bluetooth devices", isOn: $store.showAllDevices)
             }
-            Section {
-                Picker("Portrait turns", selection: $store.portraitCounterClockwise) {
-                    Text("Clockwise").tag(false)
-                    Text("Counter-clockwise").tag(true)
-                }
-                Toggle(isOn: $store.swapTiltAndRoll) {
-                    Text("Swap tilt and roll")
-                    Text("Turn on if the portrait switch moves the phone up and down")
-                }
-                LabeledContent("Test the motors") {
-                    HStack {
-                        Button("Test Tilt") { store.testAxis(.tilt) }
-                        Button("Test Roll") { store.testAxis(.roll) }
-                    }
-                    .disabled(!store.isReady)
-                }
-            } header: {
-                Text("Landscape / Portrait")
-            } footer: {
-                Text("Test Tilt should nod the phone up and down, and Test Roll should turn it sideways. If they are the other way round, turn on Swap tilt and roll.")
-                    .footerText()
-            }
             Section("Keyboard Shortcuts") {
                 LabeledContent("Pan and tilt", value: "Arrow keys or W A S D")
                 LabeledContent("Roll", value: "Q  E")
                 LabeledContent("Fine movement", value: "Hold Shift")
                 LabeledContent("Recenter", value: "C")
-                LabeledContent("Landscape / Portrait", value: "O")
                 LabeledContent("Track subject", value: "T")
                 LabeledContent("Stop", value: "Esc")
                 LabeledContent("Phone shutter", value: "P")

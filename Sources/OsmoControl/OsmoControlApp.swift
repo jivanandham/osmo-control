@@ -55,11 +55,6 @@ struct OsmoControlApp: App {
                 Button("Recenter") { store.recenter() }
                     .keyboardShortcut("r", modifiers: .command)
                     .disabled(!store.isReady)
-                Button(store.orientation == .portrait ? "Switch to Landscape" : "Switch to Portrait") {
-                    store.toggleOrientation()
-                }
-                .keyboardShortcut("o", modifiers: .command)
-                .disabled(!store.isReady)
                 Button("Stop Motion") { store.stopMotion() }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!store.isReady)
@@ -121,12 +116,6 @@ struct MenuBarControls: View {
         Text(gimbalStatus)
         Text(phone.readyDevice.map { "Phone: \($0.displayName)" } ?? "Phone: not connected")
         Divider()
-        Picker("Orientation", selection: Binding(get: { store.orientation },
-                                                 set: { store.setOrientation($0) })) {
-            ForEach(GimbalOrientation.allCases, id: \.self) { Text($0.title).tag($0) }
-        }
-        .pickerStyle(.inline)
-        .disabled(!store.isReady)
         Button("Recenter") { store.recenter() }
             .keyboardShortcut("r", modifiers: .command)
             .disabled(!store.isReady)

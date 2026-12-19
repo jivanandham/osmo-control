@@ -75,8 +75,7 @@ If the gimbal is paired to the Mac as a Bluetooth keyboard (the shutter button u
 | ↑ ↓ / W S | Tilt (pitch) |
 | Q / E | Roll |
 | hold Shift | Precision mode (¼ speed) |
-| C or ⌘R | Recenter (keeps the current orientation) |
-| O or ⌘O | Switch landscape / portrait |
+| C or ⌘R | Recenter |
 | P or ⇧⌘P | Phone shutter (photo, or start/stop recording) |
 | Esc or ⌘. | Stop |
 | Game controller left stick | Pan / tilt |
@@ -84,12 +83,9 @@ If the gimbal is paired to the Mac as a Bluetooth keyboard (the shutter button u
 | A / ✕ | Recenter |
 | B / ◯ | Stop |
 | X / □ | Phone shutter |
-| Y / △ | Switch landscape / portrait |
 | L1 / R1 | Max speed −/+ 10°/s |
 
-**Menu bar:** the aperture icon at the top right of the screen has the same controls (gimbal and phone status, Landscape / Portrait, Recenter, Stop, Take Photo / Record, Photo / Video) and works while the window is closed or another app is in front. Closing the window keeps the app running there. Use Quit in that menu to exit.
-
-**Landscape / portrait:** the switch under the joystick turns the phone with the roll motor (absolute roll 90° for portrait, 0° for landscape). DJI hasn't published a dedicated orientation command, so this is the same rotate command the joystick uses. Some firmware limits how far roll can go. If the phone nods up and down instead of turning sideways, open **Settings → General → Landscape / Portrait**. Use **Test Tilt** and **Test Roll** to see which motor answers, then turn on **Swap tilt and roll** if they are reversed. You can also pick which way portrait turns. If yours stops short, turn the clamp by hand or use the gimbal's own button (on most OM models, a double or triple press of M or the trigger). From the terminal: `osmoctl portrait` / `osmoctl landscape`.
+**Menu bar:** the aperture icon at the top right of the screen has the same controls (gimbal and phone status, Recenter, Stop, Take Photo / Record, Photo / Video) and works while the window is closed or another app is in front. Closing the window keeps the app running there. Use Quit in that menu to exit.
 
 Live control sends speed commands at 10 Hz. Each command only lasts 0.3 s, so the gimbal stops by itself if the Mac sleeps or the app quits mid-move.
 

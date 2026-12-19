@@ -51,23 +51,6 @@ final class GimbalStore: ObservableObject {
     @Published private(set) var gamepadVector: (yaw: Double, pitch: Double, roll: Double) = (0, 0, 0)
     @Published private(set) var output: (yaw: Double, pitch: Double, roll: Double) = (0, 0, 0)
     @Published var keyboardEnabled = true
-    /// Landscape or portrait, turned with the roll motor. Remembered so Recenter keeps it.
-    @Published private(set) var orientation: GimbalOrientation =
-        GimbalOrientation(rawValue: UserDefaults.standard.string(forKey: "orientation") ?? "") ?? .landscape {
-        didSet { UserDefaults.standard.set(orientation.rawValue, forKey: "orientation") }
-    }
-    /// Some firmware reads the second and third angle fields the other way round:
-    /// tilting then rolls the phone and the portrait switch nods it up and down.
-    @Published var swapTiltAndRoll: Bool = UserDefaults.standard.bool(forKey: "swapTiltAndRoll") {
-        didSet { UserDefaults.standard.set(swapTiltAndRoll, forKey: "swapTiltAndRoll") }
-    }
-    /// Which way the phone turns for portrait (roll +90° or −90°).
-    @Published var portraitCounterClockwise: Bool = UserDefaults.standard.bool(forKey: "portraitCCW") {
-        didSet { UserDefaults.standard.set(portraitCounterClockwise, forKey: "portraitCCW") }
-    }
-    private var orientationRoll: Double {
-        orientation == .portrait ? (portraitCounterClockwise ? -90 : 90) : 0
-    }
 
     // Timed pan
     @Published private(set) var timedPanRemaining: TimeInterval?
@@ -112,6 +95,8 @@ final class GimbalStore: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common) // keep running while sliders are dragged
         self.timer = timer
+        // Settings from the removed landscape/portrait feature changed how moves were sent.
+        for key in ["orientation", "swapTiltAndRoll", "portraitCCW"] { UserDefaults.standard.removeObject(forKey: key) }
         if DemoMode.isOn { loadDemo() } else { startScan() }
     }
 
@@ -186,49 +171,17 @@ final class GimbalStore: ObservableObject {
         send(frame(yaw: yaw, pitch: pitch, roll: roll, duration: duration, mode: mode))
     }
 
-    /// Every move goes through here so the axis settings apply everywhere.
     private func frame(yaw: Double, pitch: Double, roll: Double, duration: TimeInterval,
                        mode: RotationMode) -> DUMLFrame {
-        GimbalProtocol.rotate(yaw: yaw, pitch: swapTiltAndRoll ? roll : pitch, roll: swapTiltAndRoll ? pitch : roll,
-                              duration: duration, mode: mode, sequence: bluetooth.nextSequence())
+        GimbalProtocol.rotate(yaw: yaw, pitch: pitch, roll: roll, duration: duration, mode: mode,
+                              sequence: bluetooth.nextSequence())
     }
 
     func recenter() {
         cancelTimedPan()
-        send(frame(yaw: 0, pitch: 0, roll: orientationRoll, duration: 1.0, mode: .absolute))
+        send(GimbalProtocol.recenter(duration: 1.0, sequence: bluetooth.nextSequence()))
     }
 
-    /// Turns the phone between landscape and portrait (roll 0° / 90°) and recenters pan and tilt.
-    func setOrientation(_ new: GimbalOrientation) {
-        cancelTimedPan()
-        guard isReady || DemoMode.isOn else {
-            append(.info, "Connect the gimbal to switch to \(new.title.lowercased())")
-            return
-        }
-        orientation = new
-        append(.info, "Switching to \(new.title.lowercased())")
-        send(frame(yaw: 0, pitch: 0, roll: orientationRoll, duration: 1.2, mode: .absolute))
-    }
-
-    enum TestAxis { case tilt, roll }
-
-    /// Nudges one axis 20° and back, so the user can see which motor answers.
-    func testAxis(_ axis: TestAxis) {
-        cancelTimedPan()
-        guard isReady else { return append(.info, "Connect the gimbal to test the motors") }
-        let angle = 20.0
-        append(.info, axis == .tilt ? "Testing tilt: the phone should nod up and down"
-                                    : "Testing roll: the phone should turn sideways")
-        send(frame(yaw: 0, pitch: axis == .tilt ? angle : 0, roll: axis == .roll ? angle : 0,
-                   duration: 0.6, mode: .relative))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            guard let self else { return }
-            self.send(self.frame(yaw: 0, pitch: axis == .tilt ? -angle : 0, roll: axis == .roll ? -angle : 0,
-                                 duration: 0.6, mode: .relative))
-        }
-    }
-
-    func toggleOrientation() { setOrientation(orientation.toggled) }
 
     func stopMotion() {
         cancelTimedPan()
