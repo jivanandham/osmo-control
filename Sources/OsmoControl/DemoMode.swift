@@ -3,7 +3,7 @@ import AppKit
 
 /// Launch options used to render screenshots of the UI on a build machine:
 /// `OSMO_DEMO=1` fills the app with sample data (no Bluetooth or adb),
-/// `OSMO_PAGE=main|connect|settings|settings-phone|settings-advanced` picks what to show,
+/// `OSMO_PAGE=main|connect|settings|settings-motion|settings-phone|settings-advanced` picks what to show,
 /// `OSMO_SNAPSHOT=/path.png` saves the window as an image and quits.
 enum DemoMode {
     static let environment = ProcessInfo.processInfo.environment

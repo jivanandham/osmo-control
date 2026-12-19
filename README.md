@@ -3,8 +3,8 @@
 A native macOS app (and command-line tool) that controls a **DJI Osmo Mobile** gimbal from a Mac mini or MacBook Pro over Bluetooth LE. You don't need a phone or the DJI Mimo app.
 
 - **Live control:** an on-screen joystick, the keyboard (arrows/WASD), or any game controller (Xbox, PlayStation or MFi).
-- **Move to angle:** absolute or relative yaw, pitch and roll, with a set move time.
-- **Timed pan:** slow, steady pans over many minutes, for time-lapses and product shots.
+- **Move to angle** (Settings › Motion): absolute or relative yaw, pitch and roll, with a set move time.
+- **Time-lapse** (Settings › Motion): slow, steady pans over many minutes, optionally with a phone photo every few seconds. A running time-lapse shows under the preview with a Stop button.
 - **Battery** readout, and attitude when the gimbal reports it.
 - **Phone camera over USB:** control the phone on the gimbal (tested target: Pixel 6a): open photo/video mode, take a photo or start/stop recording, see a live view on the Mac, copy new photos to the Mac, and take photos automatically during a timed pan.
 - **Protocol console:** send raw DUML commands and watch the packets coming in, to explore models that aren't supported yet.
@@ -120,7 +120,7 @@ brew install android-platform-tools scrcpy
 | Camera feed | Streams the phone's camera straight to a Mac window. You can capture that window in OBS |
 | Record feed to Mac | Same, and saves an MP4 in `Movies/Osmo Control` |
 | Copy latest N to Mac | Copies the newest photos/videos to `Pictures/Osmo Control` |
-| Timed pan → Phone photo every N s | Motion time-lapse: the gimbal pans slowly while the phone takes a photo at each interval |
+| Settings › Motion › Time-lapse with Phone photo every N s | Motion time-lapse: the gimbal pans slowly while the phone takes a photo at each interval |
 
 Notes:
 - Unlock the phone first. Android doesn't allow unlocking a PIN-protected phone this way.

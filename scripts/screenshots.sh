@@ -15,7 +15,7 @@ shoot() { # name page appearance
   if [[ -f "$OUT/$1.png" ]]; then echo "ok   $1"; else echo "FAIL $1"; fi
 }
 
-for page in main connect settings settings-phone settings-advanced; do
+for page in main connect settings settings-motion settings-phone settings-advanced; do
   shoot "$page" "$page" light
 done
 shoot main-dark main dark

@@ -36,13 +36,11 @@ struct ContentView: View {
             ControlColumn()
                 .frame(width: 360)
             Divider()
-            GeometryReader { geo in
-                VStack(spacing: 0) {
-                    PhonePreview()
-                        .frame(height: max(280, geo.size.height * 0.52))
-                    Divider()
-                    CameraColumn()
-                }
+            VStack(spacing: 0) {
+                PhonePreview()
+                    .frame(maxHeight: .infinity)
+                Divider()
+                PhoneFooter()
             }
         }
         .frame(minWidth: 1000, minHeight: 720)
@@ -188,8 +186,9 @@ struct ConnectPanel: View {
     }
 }
 
-final class CameraColumnModel: ObservableObject {
-    @Published var fetchCount = 5
+/// Time-lapse and Move to Angle values, kept while the Settings window is closed.
+final class MotionModel: ObservableObject {
+    static let shared = MotionModel()
     @Published var panDegrees = 90.0
     @Published var panTilt = 0.0
     @Published var panMinutes = 2.0
@@ -197,9 +196,71 @@ final class CameraColumnModel: ObservableObject {
     @Published var photoInterval = 5.0
 }
 
-/// Right side: phone camera, time-lapse and precise moves.
-struct CameraColumn: View {
-    @StateObject private var model = CameraColumnModel()
+/// One quiet line under the preview: phone status, a running time-lapse, and photo actions.
+struct PhoneFooter: View {
+    @EnvironmentObject var store: GimbalStore
+    @EnvironmentObject var phone: PhoneController
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let remaining = store.timedPanRemaining {
+                Image(systemName: "timelapse").foregroundStyle(.secondary)
+                Text("Time-lapse · \(Int(remaining)) s left").monospacedDigit()
+                Button("Stop") {
+                    store.stopMotion()
+                    phone.stopIntervalCapture()
+                }
+                Divider().frame(height: 16)
+            }
+            if phone.readyDevice == nil {
+                Image(systemName: "iphone.slash").foregroundStyle(.secondary)
+                Text(phoneHint).foregroundStyle(.secondary).lineLimit(1)
+                Spacer()
+                OpenSettingsButton(tab: .phone) { Text("Set Up…") }
+            } else {
+                Text(phone.lastMessage ?? " ")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(phone.lastMessage ?? "")
+                Spacer()
+                if phone.isBusy { ProgressView().controlSize(.small) }
+                Button {
+                    try? FileManager.default.createDirectory(at: phone.mediaFolder, withIntermediateDirectories: true)
+                    NSWorkspace.shared.open(phone.mediaFolder)
+                } label: { Image(systemName: "folder") }
+                .help("Show copied photos in Finder")
+                Menu("Copy to Mac") {
+                    ForEach([1, 5, 10, 20], id: \.self) { count in
+                        Button("Latest \(count)") { phone.fetchLatest(count: count) }
+                    }
+                } primaryAction: {
+                    phone.fetchLatest(count: 5)
+                }
+                .fixedSize()
+                .disabled(phone.isBusy)
+                .help("Copy the latest 5 photos and videos to Pictures › Osmo Control")
+            }
+        }
+        .font(.callout)
+        .controlSize(.small)
+        .padding(.horizontal, 16)
+        .frame(height: 44)
+    }
+
+    var phoneHint: String {
+        if phone.adbPath == nil { return "Phone not connected · install the Android tools to control the camera" }
+        switch phone.device?.state {
+        case .unauthorized: return "Tap Allow on the phone's USB debugging prompt"
+        case .offline: return "Unplug and reconnect the phone's USB cable"
+        default: return "Phone not connected · plug it in by USB with USB debugging on"
+        }
+    }
+}
+
+/// Settings › Motion: time-lapse and precise moves.
+struct MotionSettings: View {
+    @ObservedObject private var model = MotionModel.shared
     @StateObject private var move = MoveToModel()
     @EnvironmentObject var store: GimbalStore
     @EnvironmentObject var phone: PhoneController
@@ -208,35 +269,6 @@ struct CameraColumn: View {
 
     var body: some View {
         Form {
-            if phone.readyDevice == nil {
-                Section {
-                    HStack(spacing: 10) {
-                        Image(systemName: "iphone.slash").font(.title3).foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Phone not connected")
-                            Text(phoneHint).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        OpenSettingsButton(tab: .phone) { Text("Set Up…") }
-                    }
-                }
-            }
-
-
-            Section("Photos") {
-                HStack {
-                    Stepper("Copy latest \(model.fetchCount)", value: $model.fetchCount, in: 1...50)
-                    Spacer()
-                    if phone.isBusy { ProgressView().controlSize(.small) }
-                    Button("Show Folder") {
-                        try? FileManager.default.createDirectory(at: phone.mediaFolder, withIntermediateDirectories: true)
-                        NSWorkspace.shared.open(phone.mediaFolder)
-                    }
-                    Button("Copy to Mac") { phone.fetchLatest(count: model.fetchCount) }
-                        .disabled(phone.isBusy || phone.readyDevice == nil)
-                }
-            }
-
             Section {
                 AngleSlider(title: "Pan", value: $model.panDegrees, range: -360...360)
                 AngleSlider(title: "Tilt", value: $model.panTilt, range: -90...90)
@@ -305,25 +337,8 @@ struct CameraColumn: View {
                 }
             }
             .disabled(!store.isReady)
-
-            if let message = phone.lastMessage {
-                Section {
-                    Label(message, systemImage: "info.circle")
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-            }
         }
         .formStyle(.grouped)
-    }
-
-    var phoneHint: String {
-        if phone.adbPath == nil { return "Install the Android tools to control the camera." }
-        switch phone.device?.state {
-        case .unauthorized: return "Tap Allow on the phone's USB debugging prompt."
-        case .offline: return "Unplug and reconnect the USB cable."
-        default: return "Connect it by USB with USB debugging turned on."
-        }
     }
 
     var durationText: String {
@@ -340,8 +355,7 @@ struct CameraColumn: View {
     }
 }
 
-// MARK: - Phone preview (camera / screen inside the app)
-
+/// Right side: the phone's camera.
 struct PhonePreview: View {
     @EnvironmentObject var phone: PhoneController
     @EnvironmentObject var stream: PhoneStream
@@ -824,7 +838,7 @@ struct ConsoleView: View {
 // MARK: - Settings window (⌘,)
 
 enum SettingsTab: String, Hashable {
-    case general, phone, advanced
+    case general, motion, phone, advanced
 }
 
 @MainActor
@@ -832,6 +846,7 @@ final class SettingsState: ObservableObject {
     static let shared = SettingsState()
     @Published var tab: SettingsTab = {
         switch DemoMode.page {
+        case "settings-motion": return .motion
         case "settings-phone": return .phone
         case "settings-advanced": return .advanced
         default: return .general
@@ -905,6 +920,9 @@ struct SettingsView: View {
             GeneralSettings()
                 .tabItem { Label("General", systemImage: "gearshape") }
                 .tag(SettingsTab.general)
+            MotionSettings()
+                .tabItem { Label("Motion", systemImage: "timelapse") }
+                .tag(SettingsTab.motion)
             PhoneSettings()
                 .tabItem { Label("Phone", systemImage: "iphone") }
                 .tag(SettingsTab.phone)
@@ -912,7 +930,7 @@ struct SettingsView: View {
                 .tabItem { Label("Advanced", systemImage: "terminal") }
                 .tag(SettingsTab.advanced)
         }
-        .frame(width: 640, height: 500)
+        .frame(width: 640, height: 560)
     }
 }
 
