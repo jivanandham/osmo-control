@@ -15,8 +15,7 @@ shoot() { # name page appearance
   if [[ -f "$OUT/$1.png" ]]; then echo "ok   $1"; else echo "FAIL $1"; fi
 }
 
-for page in connect control timelapse camera console settings; do
+for page in main connect settings settings-phone settings-advanced; do
   shoot "$page" "$page" light
 done
-shoot control-dark control dark
-shoot camera-dark camera dark
+shoot main-dark main dark

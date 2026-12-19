@@ -3,7 +3,7 @@ import AppKit
 
 /// Launch options used to render screenshots of the UI on a build machine:
 /// `OSMO_DEMO=1` fills the app with sample data (no Bluetooth or adb),
-/// `OSMO_PAGE=control|timelapse|camera|console|connect|settings` picks the page,
+/// `OSMO_PAGE=main|connect|settings|settings-phone|settings-advanced` picks what to show,
 /// `OSMO_SNAPSHOT=/path.png` saves the window as an image and quits.
 enum DemoMode {
     static let environment = ProcessInfo.processInfo.environment
@@ -26,9 +26,10 @@ enum DemoMode {
         guard let path = snapshotPath else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
             let visible = NSApp.windows.filter { $0.isVisible }
-            let window = page == "settings"
-                ? visible.first { !$0.styleMask.contains(.resizable) || $0.title.localizedCaseInsensitiveContains("settings") }
-                : visible.first { $0.canBecomeMain } ?? visible.first
+            let isSettings = page?.hasPrefix("settings") == true
+            let window = isSettings
+                ? visible.first { $0.title != "Osmo Control" }
+                : visible.first { $0.title == "Osmo Control" } ?? visible.first
             guard let window else { exit(2) }
             if window.styleMask.contains(.resizable) {
                 window.setFrame(NSRect(x: 80, y: 80, width: 1040, height: 720), display: true)

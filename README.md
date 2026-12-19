@@ -101,7 +101,7 @@ The **Phone camera** panel controls the phone mounted on the gimbal through its 
 brew install android-platform-tools scrcpy
 ```
 
-**What it can do**
+**What it can do** (camera controls are on the main screen; setup is in Settings → Phone)
 
 | Button | What happens |
 |---|---|

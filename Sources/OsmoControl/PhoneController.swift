@@ -22,6 +22,8 @@ final class PhoneController: ObservableObject {
     @Published private(set) var isBusy = false
     @Published private(set) var liveViewRunning = false
     @Published private(set) var intervalShotsTaken: Int?
+    /// Last mode the camera app was opened in from this app.
+    @Published private(set) var videoMode = false
     @Published var shutterKey: ShutterKey = ShutterKey(rawValue: UserDefaults.standard.string(forKey: "shutterKey") ?? "") ?? .volume {
         didSet { UserDefaults.standard.set(shutterKey.rawValue, forKey: "shutterKey") }
     }
@@ -87,6 +89,7 @@ final class PhoneController: ObservableObject {
     // MARK: Camera actions
 
     func openCamera(video: Bool) {
+        videoMode = video
         adb({ AndroidADB.openCamera(video: video, serial: $0) }, done: video ? "Opened camera in video mode" : "Opened camera in photo mode")
     }
 
