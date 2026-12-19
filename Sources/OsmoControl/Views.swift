@@ -470,12 +470,12 @@ struct RecordingBadge: View {
 struct DemoPicture: View {
     var body: some View {
         GeometryReader { geo in
-            let w = geo.size.width, h = geo.size.height
-            let side = min(w, h * 16 / 9)
+            let w = min(geo.size.width, geo.size.height * 16 / 9)
+            let h = w * 9 / 16
             ZStack {
                 LinearGradient(colors: [Color(red: 0.38, green: 0.62, blue: 0.86), Color(red: 0.98, green: 0.80, blue: 0.62)],
                                startPoint: .top, endPoint: .bottom)
-                Circle().fill(Color(red: 1, green: 0.93, blue: 0.75)).frame(width: side * 0.09).offset(x: side * 0.22, y: -side * 0.08)
+                Circle().fill(Color(red: 1, green: 0.93, blue: 0.75)).frame(width: w * 0.08).offset(x: w * 0.22, y: -h * 0.18)
                 Path { p in
                     p.move(to: CGPoint(x: 0, y: h * 0.72))
                     p.addLine(to: CGPoint(x: w * 0.25, y: h * 0.45))
@@ -486,10 +486,10 @@ struct DemoPicture: View {
                     p.addLine(to: CGPoint(x: 0, y: h))
                 }
                 .fill(Color(red: 0.24, green: 0.32, blue: 0.42))
-                Rectangle().fill(Color(red: 0.16, green: 0.22, blue: 0.27)).frame(height: h * 0.18).frame(maxHeight: .infinity, alignment: .bottom)
             }
-            .frame(width: side, height: side * 9 / 16)
             .frame(width: w, height: h)
+            .clipped()
+            .frame(width: geo.size.width, height: geo.size.height)
         }
     }
 }
