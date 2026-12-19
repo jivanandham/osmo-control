@@ -2,7 +2,7 @@
 
 A native macOS app (and command-line tool) that controls a **DJI Osmo Mobile** gimbal from a Mac mini or MacBook Pro over Bluetooth LE. You don't need a phone or the DJI Mimo app.
 
-- **Live control:** an on-screen joystick, the keyboard (arrows/WASD), or any game controller (Xbox, PlayStation or MFi).
+- **Live control:** an on-screen joystick, the keyboard (arrow keys), or any game controller (Xbox, PlayStation or MFi).
 - **Move to angle:** absolute or relative yaw, pitch and roll, with a set move time.
 - **Timed pan:** slow, steady pans over many minutes, for time-lapses and product shots.
 - **Battery** readout, and attitude when the gimbal reports it.
@@ -71,10 +71,12 @@ If the gimbal is paired to the Mac as a Bluetooth keyboard (the shutter button u
 | Input | Action |
 |---|---|
 | ← → / A D | Pan (yaw) |
-| ↑ ↓ / W S | Tilt (pitch) |
+| ↑ ↓ | Tilt (pitch) |
 | Q / E | Roll |
 | hold Shift | Precision mode (¼ speed) |
 | C or ⌘R | Recenter (keeps the current orientation) |
+| S | Portrait |
+| W | Landscape |
 | O or ⌘O | Switch landscape / portrait |
 | P or ⇧⌘P | Phone shutter (photo, or start/stop recording) |
 | Esc or ⌘. | Stop |
