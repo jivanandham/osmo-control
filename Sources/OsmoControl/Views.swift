@@ -332,13 +332,13 @@ struct MotionSettings: View {
                 } label: {
                     Text("Follow speed")
                 }
-                Toggle("Reverse pan", isOn: $tracker.reversePan)
-                Toggle("Reverse tilt", isOn: $tracker.reverseTilt)
-                Toggle("Swap pan and tilt", isOn: $tracker.swapAxes)
+                LabeledContent("Directions") {
+                    Button("Learn Again") { tracker.recalibrate() }
+                }
             } header: {
                 Text("Subject Tracking")
             } footer: {
-                Text("Start tracking with Track under the preview, or press T. If the gimbal turns away from the subject, reverse that direction. If it pans when it should tilt, swap them.")
+                Text("Start tracking with Track under the preview, or press T. The first time, the gimbal nudges a few degrees left, right, up and down to learn which way the picture moves; hold still while it does. Learn Again repeats this, for example after turning the phone in the clamp.")
                     .footerText()
             }
         }

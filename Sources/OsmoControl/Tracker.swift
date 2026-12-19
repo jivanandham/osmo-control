@@ -28,7 +28,7 @@ final class SubjectTracker: ObservableObject {
         }
     }
 
-    enum State: Equatable { case off, selecting, searching, tracking, lost }
+    enum State: Equatable { case off, selecting, searching, calibrating, tracking, lost, failed }
 
     @Published private(set) var mode: Mode = .face
     @Published private(set) var state: State = .off
@@ -39,14 +39,13 @@ final class SubjectTracker: ObservableObject {
     @Published var responsiveness: Double = SubjectTracker.stored("trackResponsiveness", 1.0) {
         didSet { UserDefaults.standard.set(responsiveness, forKey: "trackResponsiveness") }
     }
-    @Published var reversePan = UserDefaults.standard.bool(forKey: "trackReversePan") {
-        didSet { UserDefaults.standard.set(reversePan, forKey: "trackReversePan") }
-    }
-    @Published var reverseTilt = UserDefaults.standard.bool(forKey: "trackReverseTilt") {
-        didSet { UserDefaults.standard.set(reverseTilt, forKey: "trackReverseTilt") }
-    }
-    @Published var swapAxes = UserDefaults.standard.bool(forKey: "trackSwapAxes") {
-        didSet { UserDefaults.standard.set(swapAxes, forKey: "trackSwapAxes") }
+
+    /// How the subject moves in the picture per degree of pan and tilt, measured by nudging the
+    /// gimbal. Columns: pan, tilt. Rows: x, y (Vision coordinates). This takes care of mirrored
+    /// selfie previews, sideways pictures and front or back lenses without any guessing.
+    private struct Response {
+        let xPerPan, xPerTilt, yPerPan, yPerTilt: Double
+        var determinant: Double { xPerPan * yPerTilt - xPerTilt * yPerPan }
     }
 
     private weak var store: GimbalStore?
@@ -54,6 +53,11 @@ final class SubjectTracker: ObservableObject {
     private let engine = TrackingEngine()
     private var smoothed = (yaw: 0.0, pitch: 0.0)
     private var lastSeen = Date.distantPast
+    private var center: CGPoint?
+    private var response: Response?
+    /// Measured responses, per view, lens and picture size, kept until the app quits.
+    private var learned: [String: Response] = [:]
+    private var calibration: Task<Void, Never>?
 
     init(store: GimbalStore, stream: PhoneStream) {
         self.store = store
@@ -83,17 +87,22 @@ final class SubjectTracker: ObservableObject {
         case .off: return ""
         case .selecting: return "Drag a box around the subject"
         case .searching: return mode == .face ? "Looking for a face…" : "Looking for a person…"
+        case .calibrating: return "Learning directions · hold still"
         case .tracking: return "Tracking \(mode.title.lowercased())"
         case .lost: return mode == .object ? "Lost the subject · drag a new box" : "Lost · looking again…"
+        case .failed: return "Couldn't learn directions · keep the subject in view and try again"
         }
     }
 
     // MARK: Control
 
     func start(_ mode: Mode) {
+        cancelCalibration()
         self.mode = mode
         box = nil
+        center = nil
         smoothed = (0, 0)
+        response = nil
         store?.clearTracking()
         if mode == .object {
             state = .selecting
@@ -112,27 +121,45 @@ final class SubjectTracker: ObservableObject {
     /// `rect` is the box the user dragged, normalised with the origin at the top left.
     func select(_ rect: CGRect) {
         guard rect.width > 0.02, rect.height > 0.02 else { return }
+        cancelCalibration()
         mode = .object
         box = rect
+        center = nil
         smoothed = (0, 0)
         lastSeen = Date()
-        state = .tracking
+        state = .searching
         // Vision's origin is the bottom left.
         engine.configure(.object(CGRect(x: rect.minX, y: 1 - rect.maxY, width: rect.width, height: rect.height)))
     }
 
     func stop() {
+        cancelCalibration()
         state = .off
         box = nil
         engine.configure(.idle)
         store?.clearTracking()
     }
 
+    /// Forgets the measured directions; the next start measures them again.
+    func recalibrate() {
+        learned.removeAll()
+        if isOn { start(mode) }
+    }
+
+    var hasLearnedDirections: Bool { !learned.isEmpty }
+
+    private func cancelCalibration() {
+        calibration?.cancel()
+        calibration = nil
+    }
+
     // MARK: Results
 
     private func handle(_ result: TrackingEngine.Result) {
-        guard state != .off, state != .selecting else { return }
+        guard state != .off, state != .selecting, state != .failed else { return }
         guard let found = result.box else {
+            center = nil
+            guard state != .calibrating else { return }
             // Coast briefly through a missed frame, then hold still.
             smoothed = (smoothed.yaw * 0.5, smoothed.pitch * 0.5)
             if Date().timeIntervalSince(lastSeen) > 0.6 {
@@ -145,32 +172,92 @@ final class SubjectTracker: ObservableObject {
             return
         }
         lastSeen = Date()
-        state = .tracking
+        center = CGPoint(x: found.midX, y: found.midY)
         box = CGRect(x: found.minX, y: 1 - found.maxY, width: found.width, height: found.height)
-        steer(toward: CGPoint(x: found.midX, y: found.midY), imageSize: result.imageSize)
+
+        switch state {
+        case .calibrating:
+            return
+        case .searching, .lost:
+            let key = viewKey(result.imageSize)
+            if let known = response ?? learned[key] {
+                response = known
+                state = .tracking
+            } else {
+                calibrate(key: key)
+                return
+            }
+        default:
+            break
+        }
+        steer(toward: CGPoint(x: found.midX, y: found.midY))
     }
 
-    /// Proportional control: turn at a speed proportional to how far off-centre the subject is.
-    private func steer(toward point: CGPoint, imageSize: CGSize) {
-        guard let store else { return }
+    private func viewKey(_ size: CGSize) -> String {
+        guard let stream else { return "\(Int(size.width))x\(Int(size.height))" }
+        return "\(stream.source.rawValue)-\(stream.backCamera)-\(Int(size.width))x\(Int(size.height))"
+    }
+
+    /// Nudges the gimbal a few degrees in pan, then in tilt, and watches where the subject goes.
+    private func calibrate(key: String) {
+        guard let store, store.isReady else { return }
+        state = .calibrating
+        store.clearTracking()
+        let step = 8.0 // degrees
+        calibration = Task { @MainActor [weak self] in
+            func pause(_ seconds: Double) async -> Bool {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return !Task.isCancelled
+            }
+            /// Where the subject is once the picture has caught up with the move.
+            func position() async -> CGPoint? {
+                for _ in 0..<10 {
+                    if let self, let c = self.center, Date().timeIntervalSince(self.lastSeen) < 0.3 { return c }
+                    guard await pause(0.1) else { return nil }
+                }
+                return nil
+            }
+            func move(pan: Double, tilt: Double) {
+                self?.store?.rotate(yaw: pan, pitch: tilt, roll: 0, duration: 0.5, mode: .relative)
+            }
+
+            guard await pause(0.3), let p0 = await position() else { return self?.calibrationFailed() ?? () }
+            move(pan: step, tilt: 0)
+            guard await pause(1.1), let p1 = await position() else { move(pan: -step, tilt: 0); return self?.calibrationFailed() ?? () }
+            move(pan: -step, tilt: 0)
+            guard await pause(1.1), let p2 = await position() else { return self?.calibrationFailed() ?? () }
+            move(pan: 0, tilt: step)
+            guard await pause(1.1), let p3 = await position() else { move(pan: 0, tilt: -step); return self?.calibrationFailed() ?? () }
+            move(pan: 0, tilt: -step)
+            guard await pause(0.9), let self else { return }
+
+            let measured = Response(xPerPan: Double(p1.x - p0.x) / step, xPerTilt: Double(p3.x - p2.x) / step,
+                                    yPerPan: Double(p1.y - p0.y) / step, yPerTilt: Double(p3.y - p2.y) / step)
+            // Expect roughly 1/60 of the picture per degree; refuse if the moves didn't register.
+            guard abs(measured.determinant) > 0.00006 else { return self.calibrationFailed() }
+            self.response = measured
+            self.learned[key] = measured
+            self.calibration = nil
+            self.state = .tracking
+        }
+    }
+
+    private func calibrationFailed() {
+        calibration = nil
+        state = .failed
+        store?.clearTracking()
+    }
+
+    /// Turns at a speed proportional to how far off-centre the subject is, using the measured response.
+    private func steer(toward point: CGPoint) {
+        guard let store, let r = response else { return }
         if store.hasManualInput { smoothed = (0, 0); return } // a hand on the stick wins
 
-        let portraitImage = imageSize.height > imageSize.width
-        // Rough field of view of a phone's main camera across the long and short side of the picture.
-        let fovX = portraitImage ? 48.0 : 62.0
-        let fovY = portraitImage ? 62.0 : 48.0
-        var yaw = Double(point.x - 0.5) * fovX   // + : subject is right of centre
-        var pitch = Double(point.y - 0.5) * fovY // + : subject is above centre (Vision's y points up)
-
-        // A tall picture from a landscape phone is sideways to the world
-        // (e.g. a portrait-locked camera app while the phone is landscape).
-        let sideways = portraitImage
-        if sideways != swapAxes { (yaw, pitch) = (pitch, -yaw) }
-
-        // The front camera looks the other way, so both directions flip.
-        if let stream, stream.source == .cameraOnly, !stream.backCamera { yaw = -yaw; pitch = -pitch }
-        if reversePan { yaw = -yaw }
-        if reverseTilt { pitch = -pitch }
+        // Picture offset to remove, converted to degrees through the inverse response.
+        let ex = Double(point.x - 0.5), ey = Double(point.y - 0.5)
+        let det = r.determinant
+        let yaw = -(r.yPerTilt * ex - r.xPerTilt * ey) / det
+        let pitch = -(-r.yPerPan * ex + r.xPerPan * ey) / det
 
         let deadZone = 1.5 // degrees: hold still when nearly centred
         let gain = 1.2 * responsiveness // per second
@@ -213,6 +300,8 @@ final class TrackingEngine: @unchecked Sendable {
     private var sequence = VNSequenceRequestHandler()
     private var objectRequest: VNTrackObjectRequest?
     private var lastBox: CGRect?
+    /// Which way up the picture is; found by looking for the subject at each rotation.
+    private var orientation: CGImagePropertyOrientation = .up
 
     func configure(_ target: Target) {
         lock.lock()
@@ -257,17 +346,23 @@ final class TrackingEngine: @unchecked Sendable {
             return nil
 
         case .face, .person:
-            let request: VNImageBasedRequest = {
-                if case .face = target { return VNDetectFaceRectanglesRequest() }
-                return VNDetectHumanRectanglesRequest()
-            }()
-            do {
-                try VNImageRequestHandler(cvPixelBuffer: buffer, options: [:]).perform([request])
-            } catch {
-                return Result(box: nil, imageSize: size)
+            func detect(_ orientation: CGImagePropertyOrientation) -> [CGRect] {
+                let request: VNImageBasedRequest
+                if case .face = target { request = VNDetectFaceRectanglesRequest() } else { request = VNDetectHumanRectanglesRequest() }
+                let handler = VNImageRequestHandler(cvPixelBuffer: buffer, orientation: orientation, options: [:])
+                guard (try? handler.perform([request])) != nil else { return [] }
+                let observations = (request.results as [VNObservation]?) ?? []
+                return observations.compactMap { ($0 as? VNDetectedObjectObservation)?.boundingBox }
+                    .map { Self.toPicture($0, from: orientation) }
             }
-            let observations = (request.results as [VNObservation]?) ?? []
-            let boxes = observations.compactMap { ($0 as? VNDetectedObjectObservation)?.boundingBox }
+            // Faces are only found upright, so when the picture is sideways try the other rotations.
+            var boxes = detect(orientation)
+            if boxes.isEmpty {
+                for other in [CGImagePropertyOrientation.up, .right, .left, .down] where other != orientation {
+                    boxes = detect(other)
+                    if !boxes.isEmpty { orientation = other; break }
+                }
+            }
             let chosen = pick(boxes)
             lastBox = chosen ?? lastBox
             return Result(box: chosen, imageSize: size)
@@ -290,6 +385,21 @@ final class TrackingEngine: @unchecked Sendable {
             objectRequest = request
             return Result(box: observation.confidence > 0.3 ? observation.boundingBox : nil, imageSize: size)
         }
+    }
+
+    /// Converts a normalised box from Vision's rotated view back to the picture as received
+    /// (both with the origin at the bottom left).
+    static func toPicture(_ r: CGRect, from orientation: CGImagePropertyOrientation) -> CGRect {
+        func point(_ u: CGFloat, _ v: CGFloat) -> CGPoint {
+            switch orientation {
+            case .right, .rightMirrored: return CGPoint(x: 1 - v, y: u) // picture needs a clockwise turn
+            case .left, .leftMirrored: return CGPoint(x: v, y: 1 - u)   // picture needs an anticlockwise turn
+            case .down, .downMirrored: return CGPoint(x: 1 - u, y: 1 - v)
+            default: return CGPoint(x: u, y: v)
+            }
+        }
+        let a = point(r.minX, r.minY), b = point(r.maxX, r.maxY)
+        return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
     }
 
     /// Stays on the same subject: the box nearest the last one, or else the biggest.
@@ -416,6 +526,10 @@ struct TrackButton: View {
             Menu {
                 ForEach(SubjectTracker.Mode.allCases) { mode in
                     Button { tracker.start(mode) } label: { Label(mode.title, systemImage: mode.icon) }
+                }
+                if tracker.hasLearnedDirections {
+                    Divider()
+                    Button("Learn Directions Again") { tracker.recalibrate() }
                 }
             } label: {
                 Label("Track", systemImage: "viewfinder")

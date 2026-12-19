@@ -132,7 +132,7 @@ Notes:
 
 Moving the joystick, keys or controller always takes over; tracking resumes when you let go. The video is decoded and analysed on the Mac (about 20 frames a second), so nothing leaves your computer.
 
-If the gimbal turns away from the subject, open **Settings › Motion › Subject Tracking** and reverse pan or tilt. If it pans when it should tilt, turn on **Swap pan and tilt**. **Follow speed** sets how quickly it catches up. The front lens in Camera Only view is reversed automatically.
+The first time you track, the gimbal nudges a few degrees left, right, up and down ("Learning directions") and watches where the subject moves. That way it works with the front or back lens, a mirrored selfie preview or a sideways picture, without settings. Hold still for those few seconds. To measure again (for example after turning the phone in the clamp), use **Settings › Motion › Learn Again** or the Track menu. **Follow speed** sets how quickly it catches up.
 
 ## Command-line tool
 
