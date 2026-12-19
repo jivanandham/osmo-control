@@ -205,8 +205,9 @@ struct LiveControlPanel: View {
 
 /// Spring-loaded virtual stick. Output is in -1…1 on both axes (up = +dy).
 struct JoystickPad: View {
+    @StateObject private var model = JoystickModel()
+    private var knob: CGSize { get { model.knob } nonmutating set { model.knob = newValue } }
     @Binding var vector: CGVector
-    @State private var knob: CGSize = .zero
 
     var body: some View {
         GeometryReader { geo in
@@ -252,17 +253,18 @@ struct JoystickPad: View {
 // MARK: - Move to
 
 struct MoveToPanel: View {
+    @StateObject private var model = MoveToModel()
+    private var yaw: Double { get { model.yaw } nonmutating set { model.yaw = newValue } }
+    private var pitch: Double { get { model.pitch } nonmutating set { model.pitch = newValue } }
+    private var roll: Double { get { model.roll } nonmutating set { model.roll = newValue } }
+    private var duration: Double { get { model.duration } nonmutating set { model.duration = newValue } }
+    private var mode: RotationMode { get { model.mode } nonmutating set { model.mode = newValue } }
     @EnvironmentObject var store: GimbalStore
-    @State private var yaw = 0.0
-    @State private var pitch = 0.0
-    @State private var roll = 0.0
-    @State private var duration = 2.0
-    @State private var mode: RotationMode = .absolute
 
     var body: some View {
         Panel(title: "Move to angle", systemImage: "angle") {
             VStack(alignment: .leading, spacing: 10) {
-                Picker("Mode", selection: $mode) {
+                Picker("Mode", selection: $model.mode) {
                     Text("Absolute").tag(RotationMode.absolute)
                     Text("Relative").tag(RotationMode.relative)
                 }
@@ -270,12 +272,12 @@ struct MoveToPanel: View {
                 .labelsHidden()
 
                 Grid(alignment: .leading, verticalSpacing: 6) {
-                    angleRow("Yaw (pan)", $yaw, -180...180)
-                    angleRow("Pitch (tilt)", $pitch, -90...90)
-                    angleRow("Roll", $roll, -45...45)
+                    angleRow("Yaw (pan)", $model.yaw, -180...180)
+                    angleRow("Pitch (tilt)", $model.pitch, -90...90)
+                    angleRow("Roll", $model.roll, -45...45)
                     GridRow {
                         Text("Duration")
-                        Slider(value: $duration, in: 0.1...GimbalProtocol.maxDuration)
+                        Slider(value: $model.duration, in: 0.1...GimbalProtocol.maxDuration)
                         Text(String(format: "%.1f s", duration)).monospacedDigit().frame(width: 60, alignment: .trailing)
                     }
                 }
@@ -320,10 +322,11 @@ struct MoveToPanel: View {
 // MARK: - Timed pan
 
 struct TimedPanPanel: View {
+    @StateObject private var model = TimedPanModel()
+    private var degrees: Double { get { model.degrees } nonmutating set { model.degrees = newValue } }
+    private var minutes: Double { get { model.minutes } nonmutating set { model.minutes = newValue } }
+    private var tilt: Double { get { model.tilt } nonmutating set { model.tilt = newValue } }
     @EnvironmentObject var store: GimbalStore
-    @State private var degrees = 90.0
-    @State private var minutes = 1.0
-    @State private var tilt = 0.0
 
     var seconds: Double { minutes * 60 }
 
@@ -333,17 +336,17 @@ struct TimedPanPanel: View {
                 Grid(alignment: .leading, verticalSpacing: 6) {
                     GridRow {
                         Text("Pan")
-                        Slider(value: $degrees, in: -360...360, step: 5)
+                        Slider(value: $model.degrees, in: -360...360, step: 5)
                         Text("\(Int(degrees))°").monospacedDigit().frame(width: 60, alignment: .trailing)
                     }
                     GridRow {
                         Text("Tilt")
-                        Slider(value: $tilt, in: -90...90, step: 5)
+                        Slider(value: $model.tilt, in: -90...90, step: 5)
                         Text("\(Int(tilt))°").monospacedDigit().frame(width: 60, alignment: .trailing)
                     }
                     GridRow {
                         Text("Over")
-                        Slider(value: $minutes, in: 0.25...30, step: 0.25)
+                        Slider(value: $model.minutes, in: 0.25...30, step: 0.25)
                         Text(minutes < 1 ? "\(Int(seconds)) s" : String(format: "%.2g min", minutes))
                             .monospacedDigit().frame(width: 60, alignment: .trailing)
                     }
@@ -373,16 +376,17 @@ struct TimedPanPanel: View {
 // MARK: - Console
 
 struct ConsolePanel: View {
+    @StateObject private var model = ConsoleModel()
+    private var command: String { get { model.command } nonmutating set { model.command = newValue } }
+    private var showStats: Bool { get { model.showStats } nonmutating set { model.showStats = newValue } }
     @EnvironmentObject var store: GimbalStore
-    @State private var command = ""
-    @State private var showStats = false
 
     var body: some View {
         Panel(title: "Console", systemImage: "terminal") {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Toggle("Log incoming packets", isOn: $store.logIncomingPackets).toggleStyle(.checkbox)
-                    Toggle("Packet stats", isOn: $showStats).toggleStyle(.checkbox)
+                    Toggle("Packet stats", isOn: $model.showStats).toggleStyle(.checkbox)
                     Spacer()
                     Button("Clear") { store.clearLog() }
                 }
@@ -419,7 +423,7 @@ struct ConsolePanel: View {
                 }
 
                 HStack {
-                    TextField("04 0c 00 00 00 00 00 00 80 05   (cmdSet cmdId payload…)  or  raw 55 …", text: $command)
+                    TextField("04 0c 00 00 00 00 00 00 80 05   (cmdSet cmdId payload…)  or  raw 55 …", text: $model.command)
                         .font(.callout.monospaced())
                         .onSubmit(send)
                     Button("Send", action: send).disabled(command.isEmpty || !store.isReady)
@@ -439,6 +443,32 @@ struct ConsolePanel: View {
         case .rx: return "←"
         }
     }
+}
+
+// View-local state lives in small ObservableObjects instead of @State: from the macOS 27 SDK on,
+// @State is a macro whose plugin ships only with Xcode, and this keeps the app buildable with
+// just the Command Line Tools.
+final class JoystickModel: ObservableObject {
+    @Published var knob: CGSize = .zero
+}
+
+final class MoveToModel: ObservableObject {
+    @Published var yaw: Double = 0.0
+    @Published var pitch: Double = 0.0
+    @Published var roll: Double = 0.0
+    @Published var duration: Double = 2.0
+    @Published var mode: RotationMode = .absolute
+}
+
+final class TimedPanModel: ObservableObject {
+    @Published var degrees: Double = 90.0
+    @Published var minutes: Double = 1.0
+    @Published var tilt: Double = 0.0
+}
+
+final class ConsoleModel: ObservableObject {
+    @Published var command: String = ""
+    @Published var showStats: Bool = false
 }
 
 struct Panel<Content: View>: View {

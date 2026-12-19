@@ -21,6 +21,13 @@ jobs:
       - name: Run protocol tests
         run: swift test
 
+      # Newer SDKs implement @State as a macro whose plugin ships only with Xcode;
+      # keep the app buildable with just the Command Line Tools.
+      - name: Check the app builds without Xcode
+        run: |
+          if grep -rnE '@State[[:space:]]' Sources/; then echo "::error::@State needs Xcode's SwiftUI macro plugin; use @StateObject"; exit 1; fi
+          DEVELOPER_DIR=/Library/Developer/CommandLineTools swift build -c release --product OsmoControl
+
       - name: Build app, DMG and CLI (Apple silicon + Intel)
         env:
           UNIVERSAL: "1"

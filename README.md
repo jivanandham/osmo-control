@@ -36,7 +36,7 @@ To publish a new version, create a GitHub Release (for example tag `v1.1.0`) on 
 
 ## Build it yourself
 
-Requires the full **Xcode** app (15 or later). The Command Line Tools alone are not enough: they lack the SwiftUI macro plugin, and the build fails with `SwiftUIMacros ... not found`. The script uses `/Applications/Xcode.app` automatically when it is installed.
+Requires Xcode 15+ or just the Xcode Command Line Tools (`xcode-select --install`). When the full Xcode app is installed, the script uses it automatically.
 
 ```bash
 cd OsmoControl
