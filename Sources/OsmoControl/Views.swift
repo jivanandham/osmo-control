@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import OsmoKit
 import SwiftUI
 
@@ -21,6 +22,7 @@ struct ContentView: View {
                             TimedPanPanel()
                         }
                     }
+                    PhoneCameraPanel()
                     ConsolePanel()
                 }
                 .padding(20)
@@ -193,7 +195,7 @@ struct LiveControlPanel: View {
                 .toggleStyle(.checkbox)
                 .font(.callout)
 
-                Text("Arrows/WASD pan & tilt · Q/E roll · Shift precise · C recenter · Esc stop")
+                Text("Arrows/WASD pan & tilt · Q/E roll · Shift precise · C recenter · Esc stop · P phone shutter")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -327,6 +329,7 @@ struct TimedPanPanel: View {
     private var minutes: Double { get { model.minutes } nonmutating set { model.minutes = newValue } }
     private var tilt: Double { get { model.tilt } nonmutating set { model.tilt = newValue } }
     @EnvironmentObject var store: GimbalStore
+    @EnvironmentObject var phone: PhoneController
 
     var seconds: Double { minutes * 60 }
 
@@ -355,12 +358,27 @@ struct TimedPanPanel: View {
                 Text(String(format: "%.2f°/s pan, %.2f°/s tilt", degrees / seconds, tilt / seconds))
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
+                    Toggle("Phone photo every", isOn: $model.takePhotos).toggleStyle(.checkbox)
+                    Stepper("\(Int(model.photoInterval)) s", value: $model.photoInterval, in: 1...120).fixedSize()
+                    if model.takePhotos {
+                        Text("≈ \(Int(seconds / model.photoInterval)) photos").foregroundStyle(.secondary)
+                    }
+                }
+                .font(.callout)
+                .disabled(phone.readyDevice == nil)
+                HStack {
                     if let remaining = store.timedPanRemaining {
-                        Button("Cancel") { store.stopMotion() }
+                        Button("Cancel") {
+                            store.stopMotion()
+                            phone.stopIntervalCapture()
+                        }
                         Text("\(Int(remaining)) s left").monospacedDigit().foregroundStyle(.secondary)
                     } else {
                         Button("Start") {
                             store.startTimedPan(yawSpeed: degrees / seconds, pitchSpeed: tilt / seconds, seconds: seconds)
+                            if model.takePhotos && phone.readyDevice != nil {
+                                phone.startIntervalCapture(every: model.photoInterval, for: seconds)
+                            }
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -369,6 +387,147 @@ struct TimedPanPanel: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
             .disabled(!store.isReady)
+        }
+    }
+}
+
+// MARK: - Phone camera
+
+final class PhonePanelModel: ObservableObject {
+    @Published var fetchCount = 5
+    @Published var frontCamera = false
+    @Published var keepAwake = false
+    @Published var showSetup = false
+}
+
+struct PhoneCameraPanel: View {
+    @StateObject private var model = PhonePanelModel()
+    @EnvironmentObject var phone: PhoneController
+
+    static let installCommand = "brew install android-platform-tools scrcpy"
+
+    var body: some View {
+        Panel(title: "Phone camera (USB)", systemImage: "camera.on.rectangle") {
+            VStack(alignment: .leading, spacing: 12) {
+                statusRow
+
+                if phone.adbPath == nil {
+                    installHelp
+                } else {
+                    HStack {
+                        Button { phone.openCamera(video: false) } label: { Label("Photo mode", systemImage: "camera") }
+                        Button { phone.openCamera(video: true) } label: { Label("Video mode", systemImage: "video") }
+                        Button { phone.shutter() } label: { Label("Shutter / Record", systemImage: "circle.inset.filled") }
+                            .buttonStyle(.borderedProminent)
+                            .help("Takes a photo, or starts/stops recording in video mode (P key, game controller X)")
+                        Button { phone.wake() } label: { Label("Wake", systemImage: "sun.max") }
+                        Toggle("Keep screen on", isOn: Binding(get: { model.keepAwake },
+                                                               set: { model.keepAwake = $0; phone.keepAwake($0) }))
+                            .toggleStyle(.checkbox)
+                    }
+
+                    HStack {
+                        Text("Live view on Mac:")
+                        Button("Mirror phone screen") { phone.startLiveView(.mirror) }
+                            .help("Shows the camera app on your Mac; click and type on it to control the phone")
+                        Button("Camera feed") { phone.startLiveView(.camera(back: !model.frontCamera, record: false)) }
+                        Button("Record feed to Mac") { phone.startLiveView(.camera(back: !model.frontCamera, record: true)) }
+                            .help("Saves an MP4 in Movies/Osmo Control; close the window to stop")
+                        Toggle("Front camera", isOn: $model.frontCamera).toggleStyle(.checkbox)
+                        if phone.liveViewRunning { Button("Stop") { phone.stopLiveView() } }
+                    }
+                    .disabled(phone.scrcpyPath == nil)
+
+                    HStack {
+                        Stepper("Copy latest \(model.fetchCount) to Mac", value: $model.fetchCount, in: 1...50)
+                            .fixedSize()
+                        Button("Copy") { phone.fetchLatest(count: model.fetchCount) }.disabled(phone.isBusy)
+                        if phone.isBusy { ProgressView().controlSize(.small) }
+                        Button("Open folder") {
+                            try? FileManager.default.createDirectory(at: phone.mediaFolder, withIntermediateDirectories: true)
+                            NSWorkspace.shared.open(phone.mediaFolder)
+                        }
+                        Spacer()
+                        Picker("Shutter", selection: $phone.shutterKey) {
+                            ForEach(PhoneController.ShutterKey.allCases) { Text($0.label).tag($0) }
+                        }
+                        .fixedSize()
+                    }
+                    .font(.callout)
+                }
+
+                if let message = phone.lastMessage {
+                    Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+
+                DisclosureGroup("First-time setup", isExpanded: $model.showSetup) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("1. On the phone: Settings › About phone › tap **Build number** 7 times.")
+                        Text("2. Settings › System › Developer options › turn on **USB debugging**.")
+                        Text("3. Connect the USB cable and tap **Allow** on the phone (tick “Always allow from this computer”).")
+                        Text("4. On the Mac, install the tools once in Terminal: `\(Self.installCommand)`")
+                        Text("Unlock the phone before using the camera buttons. Shutter uses the volume key, which Google Camera treats as the shutter by default.")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                    .textSelection(.enabled)
+                    .padding(.top, 4)
+                }
+            }
+        }
+    }
+
+    private var statusRow: some View {
+        HStack {
+            Circle().fill(statusColor).frame(width: 8, height: 8)
+            Text(statusText).font(.callout)
+            Spacer()
+            if phone.devices.count > 1 {
+                Picker("Phone", selection: $phone.selectedSerial) {
+                    ForEach(phone.devices) { Text($0.displayName).tag(Optional($0.serial)) }
+                }
+                .fixedSize()
+            }
+            if let shots = phone.intervalShotsTaken {
+                Text("Interval: \(shots) photos").monospacedDigit().foregroundStyle(.secondary)
+                Button("Stop") { phone.stopIntervalCapture() }.controlSize(.small)
+            }
+        }
+    }
+
+    private var installHelp: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Install Google's adb and scrcpy (free) to control the phone. In Terminal, run:")
+                .font(.callout)
+            HStack {
+                Text(Self.installCommand).font(.callout.monospaced()).textSelection(.enabled)
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(Self.installCommand, forType: .string)
+                }
+                Button("Check again") { phone.locateTools() }
+            }
+            Text("Needs Homebrew (brew.sh).").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var statusColor: Color {
+        if phone.adbPath == nil { return .red }
+        switch phone.device?.state {
+        case .ready: return .green
+        case .unauthorized: return .orange
+        default: return .secondary
+        }
+    }
+
+    private var statusText: String {
+        if phone.adbPath == nil { return "adb not installed" }
+        guard let device = phone.device else { return "No phone connected by USB" }
+        switch device.state {
+        case .ready: return "\(device.displayName) connected" + (phone.scrcpyPath == nil ? " (install scrcpy for live view)" : "")
+        case .unauthorized: return "\(device.displayName): tap “Allow USB debugging” on the phone"
+        case .offline: return "\(device.displayName) is offline — reconnect the cable"
+        case let .other(state): return "\(device.displayName): \(state)"
         }
     }
 }
@@ -461,6 +620,8 @@ final class MoveToModel: ObservableObject {
 }
 
 final class TimedPanModel: ObservableObject {
+    @Published var takePhotos = false
+    @Published var photoInterval = 5.0
     @Published var degrees: Double = 90.0
     @Published var minutes: Double = 1.0
     @Published var tilt: Double = 0.0

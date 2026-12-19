@@ -3,10 +3,11 @@ import AppKit
 import GameController
 
 /// Arrow keys / WASD pan and tilt, Q/E roll, Shift = precision (¼ speed),
-/// C = recenter, Esc = stop. Ignored while a text field has focus.
+/// C = recenter, Esc = stop, P = phone shutter. Ignored while a text field has focus.
 @MainActor
 final class KeyboardInput {
     private weak var store: GimbalStore?
+    private weak var phone: PhoneController?
     private var monitor: Any?
     private var pressed = Set<UInt16>()
     private var precision = false
@@ -19,12 +20,14 @@ final class KeyboardInput {
         static let rollLeft: UInt16 = 12           // Q
         static let rollRight: UInt16 = 14          // E
         static let recenter: UInt16 = 8            // C
+        static let shutter: UInt16 = 35            // P
         static let escape: UInt16 = 53
         static let movement = left.union(right).union(down).union(up).union([rollLeft, rollRight])
     }
 
-    init(store: GimbalStore) {
+    init(store: GimbalStore, phone: PhoneController) {
         self.store = store
+        self.phone = phone
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
             return self.handle(event) ? nil : event
@@ -49,11 +52,12 @@ final class KeyboardInput {
         switch event.type {
         case .keyDown:
             if code == Key.recenter && !event.isARepeat { store.recenter(); return true }
+            if code == Key.shutter && !event.isARepeat { phone?.shutter(); return true }
             if code == Key.escape { releaseAll(); store.stopMotion(); return true }
             guard Key.movement.contains(code) else { return false }
             pressed.insert(code)
         case .keyUp:
-            guard Key.movement.contains(code) || code == Key.recenter else { return false }
+            guard Key.movement.contains(code) || code == Key.recenter || code == Key.shutter else { return false }
             pressed.remove(code)
         default:
             return false
@@ -79,14 +83,17 @@ final class KeyboardInput {
 }
 
 /// Any MFi / Xbox / PlayStation controller: left stick pans and tilts, right stick X rolls,
-/// A / Cross recenters, B / Circle stops, shoulder buttons change max speed.
+/// A / Cross recenters, B / Circle stops, X / Square fires the phone shutter,
+/// shoulder buttons change max speed.
 @MainActor
 final class GamepadInput: ObservableObject {
     @Published private(set) var controllerName: String?
     private weak var store: GimbalStore?
+    private weak var phone: PhoneController?
 
-    init(store: GimbalStore) {
+    init(store: GimbalStore, phone: PhoneController) {
         self.store = store
+        self.phone = phone
         GCController.shouldMonitorBackgroundEvents = true
         let center = NotificationCenter.default
         center.addObserver(forName: .GCControllerDidConnect, object: nil, queue: .main) { [weak self] note in
@@ -121,6 +128,9 @@ final class GamepadInput: ObservableObject {
         }
         pad.buttonB.pressedChangedHandler = { [weak self] _, _, pressed in
             if pressed { Task { @MainActor in self?.store?.stopMotion() } }
+        }
+        pad.buttonX.pressedChangedHandler = { [weak self] _, _, pressed in
+            if pressed { Task { @MainActor in self?.phone?.shutter() } }
         }
         pad.rightShoulder.pressedChangedHandler = { [weak self] _, _, pressed in
             if pressed { Task { @MainActor in if let s = self?.store { s.maxSpeed = min(180, s.maxSpeed + 10) } } }

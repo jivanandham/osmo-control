@@ -6,6 +6,7 @@ A native macOS app (and command-line tool) that controls a **DJI Osmo Mobile** g
 - **Move to angle:** absolute or relative yaw, pitch and roll, with a set move time.
 - **Timed pan:** slow, steady pans over many minutes, for time-lapses and product shots.
 - **Battery** readout, and attitude when the gimbal reports it.
+- **Phone camera over USB:** control the phone on the gimbal (tested target: Pixel 6a): open photo/video mode, take a photo or start/stop recording, see a live view on the Mac, copy new photos to the Mac, and take photos automatically during a timed pan.
 - **Protocol console:** send raw DUML commands and watch the packets coming in, to explore models that aren't supported yet.
 - **`osmoctl`:** a CLI for scripts, Stream Deck, Shortcuts and OBS.
 
@@ -74,14 +75,48 @@ If the gimbal is paired to the Mac as a Bluetooth keyboard (the shutter button u
 | Q / E | Roll |
 | hold Shift | Precision mode (¼ speed) |
 | C or ⌘R | Recenter |
+| P | Phone shutter (photo, or start/stop recording) |
 | Esc or ⌘. | Stop |
 | Game controller left stick | Pan / tilt |
 | Right stick X | Roll |
 | A / ✕ | Recenter |
 | B / ◯ | Stop |
+| X / □ | Phone shutter |
 | L1 / R1 | Max speed −/+ 10°/s |
 
 Live control sends speed commands at 10 Hz. Each command only lasts 0.3 s, so the gimbal stops by itself if the Mac sleeps or the app quits mid-move.
+
+## Phone camera (Android over USB)
+
+The **Phone camera** panel controls the phone mounted on the gimbal through its USB cable. It uses two free tools: Google's `adb` and `scrcpy`.
+
+**One-time setup**
+
+1. On the phone, go to Settings → About phone and tap **Build number** 7 times.
+2. Go to Settings → System → Developer options and turn on **USB debugging**.
+3. Connect the cable and tap **Allow** on the phone. Tick *Always allow from this computer*.
+4. On the Mac, install the tools (needs [Homebrew](https://brew.sh)):
+
+```bash
+brew install android-platform-tools scrcpy
+```
+
+**What it can do**
+
+| Button | What happens |
+|---|---|
+| Photo mode / Video mode | Opens the camera app in that mode |
+| Shutter / Record (P) | Presses the volume key, which Google Camera uses as the shutter by default: takes a photo, or starts/stops a video |
+| Mirror phone screen | Shows the phone's screen in a Mac window. Click on it to use every camera control: zoom, lens, settings |
+| Camera feed | Streams the phone's camera straight to a Mac window. You can capture that window in OBS |
+| Record feed to Mac | Same, and saves an MP4 in `Movies/Osmo Control` |
+| Copy latest N to Mac | Copies the newest photos/videos to `Pictures/Osmo Control` |
+| Timed pan → Phone photo every N s | Motion time-lapse: the gimbal pans slowly while the phone takes a photo at each interval |
+
+Notes:
+- Unlock the phone first. Android doesn't allow unlocking a PIN-protected phone this way.
+- *Camera feed* and the phone's camera app can't use the camera at the same time. Use *Mirror phone screen* while the camera app is open.
+- If your camera app uses a different shutter key, switch **Shutter** to *Camera key*.
 
 ## Command-line tool
 
@@ -151,7 +186,7 @@ swift test
 ## Project layout
 
 ```
-Sources/OsmoKit/        DUML framing, CRCs, gimbal commands, CoreBluetooth transport
+Sources/OsmoKit/        DUML framing, CRCs, gimbal commands, CoreBluetooth transport, adb helpers
 Sources/OsmoControl/    SwiftUI app: UI, keyboard + game controller input, control loop
 Sources/osmoctl/        command-line tool
 Tests/OsmoKitTests/     protocol tests (run on macOS or Linux)
