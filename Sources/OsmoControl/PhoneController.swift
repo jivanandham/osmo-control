@@ -48,6 +48,13 @@ final class PhoneController: ObservableObject {
     }
 
     init() {
+        if DemoMode.isOn {
+            adbPath = "/opt/homebrew/bin/adb"
+            scrcpyPath = "/opt/homebrew/bin/scrcpy"
+            devices = [AndroidDevice(serial: "28071JEGR00000", state: .ready, model: "Pixel 6a")]
+            selectedSerial = devices.first?.serial
+            return
+        }
         locateTools()
         let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.refreshDevices() }

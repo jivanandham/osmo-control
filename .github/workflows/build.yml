@@ -37,6 +37,21 @@ jobs:
           lipo -info "build/Osmo Control.app/Contents/MacOS/OsmoControl"
           cd build && zip -qr osmoctl.zip osmoctl
 
+      - name: Render UI screenshots
+        run: |
+          ./scripts/screenshots.sh build/screenshots
+          ls -la build/screenshots
+
+      - name: Publish screenshots to the ci-screenshots branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          cd build/screenshots
+          git init -q
+          git checkout -q -b ci-screenshots
+          git add .
+          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -qm "UI screenshots for ${GITHUB_SHA}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-screenshots
+
       - name: Upload build
         uses: actions/upload-artifact@v4
         with:
@@ -44,6 +59,12 @@ jobs:
           path: |
             build/OsmoControl.dmg
             build/osmoctl.zip
+
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: Screenshots
+          path: build/screenshots
 
       - name: Attach to GitHub Release
         if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')

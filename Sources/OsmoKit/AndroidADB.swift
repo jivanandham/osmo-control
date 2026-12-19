@@ -18,6 +18,12 @@ public struct AndroidDevice: Identifiable, Equatable, Hashable {
     public let model: String?
 
     public var displayName: String { model ?? serial }
+
+    public init(serial: String, state: State, model: String?) {
+        self.serial = serial
+        self.state = state
+        self.model = model
+    }
 }
 
 /// Pure helpers for driving a phone's camera with adb. Kept free of process

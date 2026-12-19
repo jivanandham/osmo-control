@@ -95,7 +95,24 @@ final class GimbalStore: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common) // keep running while sliders are dragged
         self.timer = timer
-        startScan()
+        if DemoMode.isOn { loadDemo() } else { startScan() }
+    }
+
+    /// Sample state for screenshots (OSMO_DEMO=1); Bluetooth stays off.
+    private func loadDemo() {
+        let id = UUID()
+        devices = [DiscoveredDevice(id: id, name: "OM 4", rssi: -48, looksLikeGimbal: true, alreadyConnected: false),
+                   DiscoveredDevice(id: UUID(), name: "OM 6", rssi: -74, looksLikeGimbal: true, alreadyConnected: false)]
+        if DemoMode.page == "connect" {
+            isScanning = true
+            return
+        }
+        currentDeviceID = id
+        status = .ready("OM 4")
+        batteryPercent = 82
+        append(.info, "Connected, discovering services…")
+        append(.info, "Ready: OM 4")
+        append(.tx, "02→04 seq=    1 req 04:14 | 00 00 00 00 00 00 05 0a")
     }
 
     nonisolated private static func stored(_ key: String, _ fallback: Double) -> Double {

@@ -11,6 +11,14 @@ public struct DiscoveredDevice: Identifiable, Hashable {
     public var looksLikeGimbal: Bool
     /// Already connected to this Mac at system level (e.g. as a HID shutter button).
     public var alreadyConnected: Bool
+
+    public init(id: UUID, name: String, rssi: Int, looksLikeGimbal: Bool, alreadyConnected: Bool) {
+        self.id = id
+        self.name = name
+        self.rssi = rssi
+        self.looksLikeGimbal = looksLikeGimbal
+        self.alreadyConnected = alreadyConnected
+    }
 }
 
 /// CoreBluetooth transport for Osmo Mobile gimbals.
@@ -59,7 +67,9 @@ public final class OsmoBluetooth: NSObject {
     /// Reconnect automatically when the link drops unexpectedly.
     public var autoReconnect = true
 
-    private var central: CBCentralManager!
+    private let queue: DispatchQueue?
+    /// Created on first use, so a Bluetooth permission prompt only appears once Bluetooth is needed.
+    private lazy var central = CBCentralManager(delegate: self, queue: queue)
     private var peripherals: [UUID: CBPeripheral] = [:]
     private var peripheral: CBPeripheral?
     private var writeCharacteristic: CBCharacteristic?
@@ -72,9 +82,12 @@ public final class OsmoBluetooth: NSObject {
     private var sequence: UInt16 = 0
 
     public init(queue: DispatchQueue? = nil) {
+        self.queue = queue
         super.init()
-        central = CBCentralManager(delegate: self, queue: queue)
     }
+
+    /// Starts Bluetooth (and its permission prompt) without scanning.
+    public func activate() { _ = central }
 
     // MARK: Public API
 

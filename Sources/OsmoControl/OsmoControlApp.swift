@@ -7,6 +7,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Needed when launched with `swift run` (no app bundle) so the window can take key focus.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        if DemoMode.page == "settings" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            }
+        }
+        DemoMode.applyAppearance()
+        DemoMode.scheduleSnapshot()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -62,6 +69,12 @@ struct OsmoControlApp: App {
                 Divider()
                 Button("Copy Latest 5 Photos to Mac") { phone.fetchLatest(count: 5) }
             }
+        }
+
+        Settings {
+            SettingsView()
+                .environmentObject(store)
+                .environmentObject(phone)
         }
     }
 }
