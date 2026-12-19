@@ -1,0 +1,593 @@
+#if os(macOS)
+import AppKit
+import AVFoundation
+import CoreMedia
+import Darwin
+import OsmoKit
+import SwiftUI
+
+/// Shows the phone's screen or camera inside the app: starts `scrcpy-server` on the
+/// phone through adb, reads its H.264 stream over a local socket and displays it with
+/// AVSampleBufferDisplayLayer. Taps on the picture are sent back as touches.
+@MainActor
+final class PhoneStream: ObservableObject {
+    enum Source: String, CaseIterable, Identifiable {
+        /// The phone's screen (e.g. the camera app), interactive.
+        case cameraApp
+        /// The camera itself, without app UI.
+        case cameraOnly
+        var id: String { rawValue }
+        var label: String { self == .cameraApp ? "Camera App" : "Camera Only" }
+    }
+
+    enum State: Equatable {
+        case idle
+        case starting
+        case streaming
+        case failed(String)
+    }
+
+    @Published private(set) var state: State = .idle
+    @Published private(set) var videoSize: CGSize = .zero
+    @Published var source: Source = .cameraApp
+    @Published private(set) var recordingSince: Date?
+    @Published var backCamera = true
+
+    let displayLayer = AVSampleBufferDisplayLayer()
+
+    private var session: StreamSession?
+    private var recorder: StreamRecorder?
+    private var formatDescription: CMVideoFormatDescription?
+
+    init() {
+        displayLayer.videoGravity = .resizeAspect
+        displayLayer.backgroundColor = NSColor.black.cgColor
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stop() }
+        }
+        if DemoMode.isOn && DemoMode.page == "main" {
+            source = .cameraOnly
+            videoSize = CGSize(width: 1920, height: 1080)
+            state = .streaming
+        }
+    }
+
+    var isActive: Bool { state == .starting || state == .streaming }
+    var acceptsTouches: Bool { source == .cameraApp && state == .streaming }
+
+    // MARK: Start / stop
+
+    func start(phone: PhoneController) {
+        let source = self.source
+        stop()
+        guard let adb = phone.adbPath, let device = phone.readyDevice else {
+            state = .failed("Connect your phone by USB first")
+            return
+        }
+        guard let scrcpy = phone.scrcpyPath else {
+            state = .failed("Install scrcpy to see the phone in the app (Settings › Phone)")
+            return
+        }
+        state = .starting
+        if source == .cameraApp { phone.openCamera(video: phone.videoMode) }
+
+        let session = StreamSession(adb: adb, scrcpy: scrcpy, serial: device.serial,
+                                    source: source == .cameraApp ? .screen : .camera(back: backCamera))
+        session.onEvent = { [weak self, weak session] event in
+            // A serial hop to the main queue keeps frames in order.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, let session, self.session === session else { return }
+                    self.handle(event)
+                }
+            }
+        }
+        self.session = session
+        session.start()
+    }
+
+    func stop() {
+        stopRecording()
+        session?.stop()
+        session = nil
+        formatDescription = nil
+        flushLayer()
+        state = .idle
+    }
+
+    // MARK: Touch
+
+    /// `point` is in video pixel coordinates.
+    func touch(_ action: Scrcpy.TouchAction, at point: CGPoint) {
+        guard acceptsTouches, videoSize != .zero else { return }
+        session?.send(Scrcpy.touch(action, x: Int(point.x), y: Int(point.y),
+                                   width: Int(videoSize.width), height: Int(videoSize.height)))
+    }
+
+    // MARK: Recording
+
+    func startRecording() {
+        guard state == .streaming, recorder == nil else { return }
+        let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Osmo Control", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        recorder = StreamRecorder(url: folder.appendingPathComponent("Osmo-\(stamp).mp4"))
+        recordingSince = Date()
+    }
+
+    func stopRecording() {
+        guard let recorder else { return }
+        self.recorder = nil
+        recordingSince = nil
+        recorder.finish { url in
+            if let url { DispatchQueue.main.async { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
+        }
+    }
+
+    // MARK: Stream events
+
+    private func handle(_ event: StreamSession.Event) {
+        switch event {
+        case let .failed(message):
+            stopRecording()
+            session = nil
+            state = .failed(message)
+        case let .videoSize(size):
+            videoSize = size
+        case let .config(description):
+            if recorder != nil, let old = formatDescription,
+               CMVideoFormatDescriptionGetDimensions(old).width != CMVideoFormatDescriptionGetDimensions(description).width {
+                stopRecording() // the picture rotated: one file per orientation
+            }
+            formatDescription = description
+            flushLayer()
+        case let .frame(sample, isKeyFrame):
+            if state != .streaming { state = .streaming }
+            enqueue(sample)
+            recorder?.append(sample, isKeyFrame: isKeyFrame, format: formatDescription)
+        }
+    }
+
+    private func enqueue(_ sample: CMSampleBuffer) {
+        if #available(macOS 14.0, *) {
+            let renderer = displayLayer.sampleBufferRenderer
+            if renderer.status == .failed { renderer.flush() }
+            renderer.enqueue(sample)
+        } else {
+            if displayLayer.status == .failed { displayLayer.flush() }
+            displayLayer.enqueue(sample)
+        }
+    }
+
+    private func flushLayer() {
+        if #available(macOS 14.0, *) {
+            displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        } else {
+            displayLayer.flushAndRemoveImage()
+        }
+    }
+}
+
+// MARK: - Session (background thread)
+
+/// One connection to scrcpy-server. Everything here runs off the main thread.
+final class StreamSession: @unchecked Sendable {
+    enum Event {
+        case videoSize(CGSize)
+        case config(CMVideoFormatDescription)
+        case frame(CMSampleBuffer, isKeyFrame: Bool)
+        case failed(String)
+    }
+
+    var onEvent: ((Event) -> Void)?
+
+    private let adb: String
+    private let scrcpy: String
+    private let serial: String
+    private let source: Scrcpy.VideoSource
+    private let scid = UInt32.random(in: 1...0x7FFF_FFFF)
+    private let port = UInt16.random(in: 27200...27999)
+    private let lock = NSLock()
+    private var stopped = false
+    private var server: Process?
+    private var video: LocalSocket?
+    private var control: LocalSocket?
+
+    init(adb: String, scrcpy: String, serial: String, source: Scrcpy.VideoSource) {
+        self.adb = adb
+        self.scrcpy = scrcpy
+        self.serial = serial
+        self.source = source
+    }
+
+    func start() {
+        Thread.detachNewThread { [self] in run() }
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        let (video, control, server) = (self.video, self.control, self.server)
+        lock.unlock()
+        video?.close()
+        control?.close()
+        server?.terminate()
+        let (adb, serial, port) = (self.adb, self.serial, self.port)
+        DispatchQueue.global(qos: .utility).async {
+            _ = Self.runSync(adb, ["-s", serial, "forward", "--remove", "tcp:\(port)"])
+        }
+    }
+
+    func send(_ bytes: [UInt8]) {
+        lock.lock()
+        let control = self.control
+        lock.unlock()
+        DispatchQueue.global(qos: .userInteractive).async { control?.write(bytes) }
+    }
+
+    private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+
+    private func fail(_ message: String) {
+        guard !isStopped else { return }
+        onEvent?(.failed(message))
+        stop()
+    }
+
+    private func run() {
+        // 1. Find the server that matches the installed scrcpy, and push it to the phone.
+        guard let version = Scrcpy.parseVersion(Self.runSync(scrcpy, ["--version"]).output) else {
+            return fail("Couldn't read the scrcpy version — reinstall scrcpy")
+        }
+        guard let serverFile = Self.serverFile(scrcpy: scrcpy) else {
+            return fail("scrcpy-server not found next to scrcpy — reinstall scrcpy")
+        }
+        let push = Self.runSync(adb, ["-s", serial, "push", serverFile, Scrcpy.deviceServerPath])
+        guard push.status == 0 else { return fail("Couldn't copy scrcpy-server to the phone: \(push.output.lastLine)") }
+
+        // 2. Forward a local port to the server's socket and start the server.
+        let forward = Self.runSync(adb, ["-s", serial, "forward", "tcp:\(port)",
+                                         "localabstract:\(Scrcpy.socketName(scid: scid))"])
+        guard forward.status == 0 else { return fail("adb forward failed: \(forward.output.lastLine)") }
+
+        let wantsControl = source == .screen
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: adb)
+        process.arguments = Scrcpy.serverArguments(serial: serial, version: version, scid: scid, source: source,
+                                                   maxSize: 1280, control: wantsControl)
+        let log = Pipe()
+        let lastLine = PhoneController.LastLine()
+        log.fileHandleForReading.readabilityHandler = { lastLine.feed($0.availableData) }
+        process.standardOutput = log
+        process.standardError = log
+        do { try process.run() } catch { return fail("Couldn't start the phone server: \(error.localizedDescription)") }
+        lock.lock(); server = process; lock.unlock()
+
+        // 3. Connect. The first socket proves the server is listening by sending one byte.
+        var connected: LocalSocket?
+        for _ in 0..<60 where !isStopped {
+            if let s = LocalSocket.connect(port: port), s.readByte(timeout: 1) { connected = s; break }
+            if !process.isRunning { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        guard let videoSocket = connected else {
+            return fail("The phone didn't start streaming. \(lastLine.value ?? "")".trimmingCharacters(in: .whitespaces))
+        }
+        lock.lock(); video = videoSocket; lock.unlock()
+        if wantsControl {
+            guard let c = LocalSocket.connect(port: port) else { return fail("Couldn't open the touch channel") }
+            lock.lock(); control = c; lock.unlock()
+        }
+
+        // 4. Read and decode.
+        let parser = ScrcpyStreamParser(format: Scrcpy.StreamFormat(version: version))
+        var format: CMVideoFormatDescription?
+        while !isStopped {
+            guard let chunk = videoSocket.read(maxLength: 256 * 1024) else {
+                if !isStopped {
+                    let reason = lastLine.value.map { ": \($0)" } ?? ""
+                    fail("The phone stopped streaming\(reason)")
+                }
+                return
+            }
+            let events: [ScrcpyStreamParser.Event]
+            do { events = try parser.feed(chunk) } catch { return fail("Unexpected data from the phone") }
+            for event in events {
+                switch event {
+                case let .codec(id):
+                    if id == 0 || id == 1 { return fail(source == .screen ? "The phone refused to share its screen"
+                                                                        : "The phone refused to share its camera (Android 12+ needed)") }
+                    if id != Scrcpy.codecH264 { return fail("Unsupported video format from the phone") }
+                case let .videoSize(width, height):
+                    onEvent?(.videoSize(CGSize(width: width, height: height)))
+                case let .packet(pts, isConfig, isKeyFrame, data):
+                    if isConfig {
+                        if let f = Self.formatDescription(fromConfig: data) {
+                            format = f
+                            onEvent?(.config(f))
+                        }
+                    } else if let format, let sample = Self.sampleBuffer(data, pts: pts, isKeyFrame: isKeyFrame, format: format) {
+                        onEvent?(.frame(sample, isKeyFrame: isKeyFrame))
+                    }
+                case .deviceName:
+                    break
+                }
+            }
+        }
+    }
+
+    // MARK: H.264 → CoreMedia
+
+    static func formatDescription(fromConfig data: [UInt8]) -> CMVideoFormatDescription? {
+        let units = H264.nalUnits(data)
+        guard let sps = units.first(where: { H264.type($0) == H264.sps }),
+              let pps = units.first(where: { H264.type($0) == H264.pps }) else { return nil }
+        var description: CMVideoFormatDescription?
+        let status = sps.withUnsafeBufferPointer { spsPtr in
+            pps.withUnsafeBufferPointer { ppsPtr in
+                let pointers = [spsPtr.baseAddress!, ppsPtr.baseAddress!]
+                let sizes = [sps.count, pps.count]
+                return CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                    allocator: kCFAllocatorDefault, parameterSetCount: 2, parameterSetPointers: pointers,
+                    parameterSetSizes: sizes, nalUnitHeaderLength: 4, formatDescriptionOut: &description)
+            }
+        }
+        return status == noErr ? description : nil
+    }
+
+    static func sampleBuffer(_ data: [UInt8], pts: UInt64, isKeyFrame: Bool,
+                             format: CMVideoFormatDescription) -> CMSampleBuffer? {
+        let units = H264.nalUnits(data).filter { ![H264.sps, H264.pps].contains(H264.type($0)) }
+        guard !units.isEmpty else { return nil }
+        let avcc = H264.avcc(units)
+
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: avcc.count,
+                                                 blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
+                                                 dataLength: avcc.count, flags: 0, blockBufferOut: &block) == noErr,
+              let block,
+              avcc.withUnsafeBytes({ CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block,
+                                                                   offsetIntoDestination: 0, dataLength: avcc.count) }) == noErr
+        else { return nil }
+
+        var timing = CMSampleTimingInfo(duration: .invalid,
+                                        presentationTimeStamp: CMTime(value: CMTimeValue(pts), timescale: 1_000_000),
+                                        decodeTimeStamp: .invalid)
+        var size = avcc.count
+        var sample: CMSampleBuffer?
+        guard CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format,
+                                        sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+                                        sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample) == noErr,
+              let sample else { return nil }
+
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true), CFArrayGetCount(attachments) > 0 {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+            if !isKeyFrame {
+                CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(),
+                                     Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+            }
+        }
+        return sample
+    }
+
+    // MARK: Helpers
+
+    /// scrcpy-server installed alongside the scrcpy binary (Homebrew: …/share/scrcpy/scrcpy-server).
+    static func serverFile(scrcpy: String) -> String? {
+        if let env = ProcessInfo.processInfo.environment["SCRCPY_SERVER_PATH"],
+           FileManager.default.fileExists(atPath: env) { return env }
+        let resolved = URL(fileURLWithPath: scrcpy).resolvingSymlinksInPath()
+        let candidates = [
+            resolved.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("share/scrcpy/scrcpy-server").path,
+            "/opt/homebrew/share/scrcpy/scrcpy-server",
+            "/usr/local/share/scrcpy/scrcpy-server",
+            resolved.deletingLastPathComponent().appendingPathComponent("scrcpy-server").path,
+        ]
+        return candidates.first { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    struct Result { let status: Int32; let output: String }
+
+    static func runSync(_ executable: String, _ arguments: [String]) -> Result {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do { try process.run() } catch { return Result(status: -1, output: error.localizedDescription) }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return Result(status: process.terminationStatus, output: String(decoding: data, as: UTF8.self))
+    }
+}
+
+private extension String {
+    var lastLine: String {
+        split(whereSeparator: \.isNewline).last.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+    }
+}
+
+// MARK: - TCP socket to the adb-forwarded port
+
+final class LocalSocket: @unchecked Sendable {
+    private let fd: Int32
+    private let lock = NSLock()
+    private var closed = false
+
+    private init(fd: Int32) { self.fd = fd }
+
+    static func connect(port: UInt16) -> LocalSocket? {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let result = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard result == 0 else { Darwin.close(fd); return nil }
+        return LocalSocket(fd: fd)
+    }
+
+    /// Reads the server's first byte; fails if nothing arrives in time.
+    func readByte(timeout: TimeInterval) -> Bool {
+        var tv = timeval(tv_sec: Int(timeout), tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var byte: UInt8 = 0
+        let n = recv(fd, &byte, 1, 0)
+        var none = timeval(tv_sec: 0, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, socklen_t(MemoryLayout<timeval>.size))
+        if n != 1 { close() }
+        return n == 1
+    }
+
+    func read(maxLength: Int) -> [UInt8]? {
+        var buffer = [UInt8](repeating: 0, count: maxLength)
+        let n = recv(fd, &buffer, maxLength, 0)
+        guard n > 0 else { return nil }
+        return Array(buffer[0..<n])
+    }
+
+    @discardableResult
+    func write(_ bytes: [UInt8]) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed else { return false }
+        var sent = 0
+        while sent < bytes.count {
+            let n = bytes[sent...].withUnsafeBytes { Darwin.send(fd, $0.baseAddress!, $0.count, 0) }
+            if n <= 0 { return false }
+            sent += n
+        }
+        return true
+    }
+
+    func close() {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed else { return }
+        closed = true
+        shutdown(fd, SHUT_RDWR)
+        Darwin.close(fd)
+    }
+}
+
+// MARK: - Recording (H.264 passthrough into an MP4)
+
+final class StreamRecorder {
+    private let url: URL
+    private var writer: AVAssetWriter?
+    private var input: AVAssetWriterInput?
+    private var failed = false
+
+    init(url: URL) { self.url = url }
+
+    func append(_ sample: CMSampleBuffer, isKeyFrame: Bool, format: CMVideoFormatDescription?) {
+        guard !failed else { return }
+        if writer == nil {
+            guard isKeyFrame, let format else { return } // files must start on a key frame
+            do {
+                let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+                let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
+                input.expectsMediaDataInRealTime = true
+                guard writer.canAdd(input) else { failed = true; return }
+                writer.add(input)
+                guard writer.startWriting() else { failed = true; return }
+                writer.startSession(atSourceTime: CMSampleBufferGetPresentationTimeStamp(sample))
+                self.writer = writer
+                self.input = input
+            } catch {
+                failed = true
+                return
+            }
+        }
+        if let input, input.isReadyForMoreMediaData { input.append(sample) }
+    }
+
+    func finish(_ completion: @escaping (URL?) -> Void) {
+        guard let writer, let input else { return completion(nil) }
+        input.markAsFinished()
+        let url = self.url
+        writer.finishWriting { completion(writer.status == .completed ? url : nil) }
+    }
+}
+
+// MARK: - View
+
+/// Hosts the stream's display layer and turns clicks and drags into phone touches.
+struct PhoneVideoView: NSViewRepresentable {
+    @ObservedObject var stream: PhoneStream
+
+    func makeNSView(context: Context) -> VideoNSView {
+        let view = VideoNSView()
+        view.stream = stream
+        view.attach(stream.displayLayer)
+        return view
+    }
+
+    func updateNSView(_ view: VideoNSView, context: Context) {
+        view.stream = stream
+        view.attach(stream.displayLayer)
+        view.window?.invalidateCursorRects(for: view)
+    }
+
+    final class VideoNSView: NSView {
+        weak var stream: PhoneStream?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.backgroundColor = NSColor.black.cgColor
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+        func attach(_ videoLayer: CALayer) {
+            guard videoLayer.superlayer !== layer else { return }
+            videoLayer.removeFromSuperlayer()
+            videoLayer.frame = bounds
+            videoLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+            layer?.addSublayer(videoLayer)
+        }
+
+        override func layout() {
+            super.layout()
+            layer?.sublayers?.forEach { $0.frame = bounds }
+        }
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func resetCursorRects() {
+            if stream?.acceptsTouches == true { addCursorRect(bounds, cursor: .pointingHand) }
+        }
+
+        override func mouseDown(with event: NSEvent) { send(.down, event) }
+        override func mouseDragged(with event: NSEvent) { send(.move, event) }
+        override func mouseUp(with event: NSEvent) { send(.up, event) }
+
+        /// Maps a point in the view to video pixels, accounting for the aspect-fit letterbox.
+        private func send(_ action: Scrcpy.TouchAction, _ event: NSEvent) {
+            guard let stream, stream.acceptsTouches else { return }
+            let video = stream.videoSize
+            guard video.width > 0, video.height > 0, bounds.width > 0, bounds.height > 0 else { return }
+            let scale = min(bounds.width / video.width, bounds.height / video.height)
+            let shown = CGSize(width: video.width * scale, height: video.height * scale)
+            let origin = CGPoint(x: (bounds.width - shown.width) / 2, y: (bounds.height - shown.height) / 2)
+            let p = convert(event.locationInWindow, from: nil)
+            let x = (p.x - origin.x) / scale
+            let y = (bounds.height - p.y - origin.y) / scale // AppKit's y axis points up
+            guard action != .down || (0...video.width).contains(x) && (0...video.height).contains(y) else { return }
+            stream.touch(action, at: CGPoint(x: min(max(0, x), video.width - 1), y: min(max(0, y), video.height - 1)))
+        }
+    }
+}
+#endif

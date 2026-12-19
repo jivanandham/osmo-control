@@ -34,11 +34,18 @@ struct ContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             ControlColumn()
-                .frame(width: 380)
+                .frame(width: 360)
             Divider()
-            CameraColumn()
+            GeometryReader { geo in
+                VStack(spacing: 0) {
+                    PhonePreview()
+                        .frame(height: max(280, geo.size.height * 0.52))
+                    Divider()
+                    CameraColumn()
+                }
+            }
         }
-        .frame(minWidth: 920, minHeight: 640)
+        .frame(minWidth: 1000, minHeight: 720)
         .navigationTitle("Osmo Control")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -165,8 +172,6 @@ struct ConnectPanel: View {
 }
 
 final class CameraColumnModel: ObservableObject {
-    @Published var frontCamera = false
-    @Published var recordToMac = false
     @Published var fetchCount = 5
     @Published var panDegrees = 90.0
     @Published var panTilt = 0.0
@@ -200,37 +205,6 @@ struct CameraColumn: View {
                 }
             }
 
-            Section {
-                LabeledContent("Phone screen") {
-                    Button("Show on Mac") { phone.startLiveView(.mirror) }
-                }
-                LabeledContent("Camera only") {
-                    HStack {
-                        Picker("Lens", selection: $model.frontCamera) {
-                            Text("Back").tag(false)
-                            Text("Front").tag(true)
-                        }
-                        .labelsHidden()
-                        .fixedSize()
-                        Button(model.recordToMac ? "Show and Record" : "Show on Mac") {
-                            phone.startLiveView(.camera(back: !model.frontCamera, record: model.recordToMac))
-                        }
-                    }
-                }
-                Toggle("Record camera to Mac", isOn: $model.recordToMac)
-                if phone.liveViewRunning {
-                    HStack {
-                        Label("Live view is open", systemImage: "dot.radiowaves.left.and.right").foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Close") { phone.stopLiveView() }
-                    }
-                }
-            } header: {
-                Text("Live View")
-            } footer: {
-                Text("“Phone screen” lets you use the camera app with your mouse. Recordings go to Movies › Osmo Control.").footerText()
-            }
-            .disabled(phone.readyDevice == nil || phone.scrcpyPath == nil)
 
             Section("Photos") {
                 HStack {
@@ -346,6 +320,177 @@ struct CameraColumn: View {
             text += ", about \(Int(panSeconds / model.photoInterval)) photos"
         }
         return text + "."
+    }
+}
+
+// MARK: - Phone preview (camera / screen inside the app)
+
+struct PhonePreview: View {
+    @EnvironmentObject var phone: PhoneController
+    @EnvironmentObject var stream: PhoneStream
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                Color.black
+                if DemoMode.isOn && stream.state == .streaming {
+                    DemoPicture()
+                } else {
+                    PhoneVideoView(stream: stream)
+                        .opacity(stream.state == .streaming ? 1 : 0)
+                }
+                if stream.state != .streaming { placeholder }
+                if let since = stream.recordingSince {
+                    VStack {
+                        HStack {
+                            RecordingBadge(since: since)
+                            Spacer()
+                        }
+                        Spacer()
+                    }
+                    .padding(10)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            HStack(spacing: 10) {
+                Picker("View", selection: Binding(get: { stream.source }, set: { newValue in
+                    stream.source = newValue
+                    if stream.isActive { stream.start(phone: phone) }
+                })) {
+                    ForEach(PhoneStream.Source.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .help("Camera App shows the phone's camera app and lets you tap it. Camera Only shows a clean picture.")
+
+                if stream.source == .cameraOnly {
+                    Picker("Lens", selection: Binding(get: { stream.backCamera }, set: { newValue in
+                        stream.backCamera = newValue
+                        if stream.isActive { stream.start(phone: phone) }
+                    })) {
+                        Text("Back").tag(true)
+                        Text("Front").tag(false)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                } else if stream.state == .streaming {
+                    Button { phone.press(.back) } label: { Image(systemName: "chevron.backward") }
+                        .help("Back")
+                    Button { phone.press(.home) } label: { Image(systemName: "circle") }
+                        .help("Home")
+                }
+
+                Spacer()
+
+                if stream.state == .streaming {
+                    if stream.recordingSince == nil {
+                        Button { stream.startRecording() } label: { Label("Record", systemImage: "record.circle") }
+                            .help("Record this view to Movies › Osmo Control")
+                    } else {
+                        Button { stream.stopRecording() } label: { Label("Stop Recording", systemImage: "stop.circle") }
+                            .tint(.red)
+                    }
+                }
+                Button {
+                    stream.stop()
+                    phone.startLiveView(stream.source == .cameraApp ? .mirror : .camera(back: stream.backCamera, record: false))
+                } label: { Image(systemName: "macwindow.on.rectangle") }
+                    .help("Open in a separate window")
+                    .disabled(phone.readyDevice == nil || phone.scrcpyPath == nil)
+                if stream.isActive {
+                    Button("Stop") { stream.stop() }
+                } else {
+                    Button("Start") { stream.start(phone: phone) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(phone.readyDevice == nil || phone.scrcpyPath == nil)
+                }
+            }
+        }
+        .padding(16)
+    }
+
+    @ViewBuilder
+    private var placeholder: some View {
+        VStack(spacing: 10) {
+            switch stream.state {
+            case .starting:
+                ProgressView().controlSize(.large).tint(.white)
+                Text("Connecting to \(phone.device?.displayName ?? "the phone")…").foregroundStyle(.white.opacity(0.8))
+            case let .failed(message):
+                Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.yellow)
+                Text(message).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.85)).frame(maxWidth: 420)
+                Button("Try Again") { stream.start(phone: phone) }
+            default:
+                Image(systemName: phone.readyDevice == nil ? "iphone.slash" : "camera.viewfinder")
+                    .font(.system(size: 40, weight: .light))
+                    .foregroundStyle(.white.opacity(0.6))
+                Text(idleText).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.75)).frame(maxWidth: 420)
+                if phone.readyDevice != nil && phone.scrcpyPath != nil {
+                    Button("Show Camera") { stream.start(phone: phone) }
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    OpenSettingsButton(tab: .phone) { Text("Set Up Phone…") }
+                }
+            }
+        }
+        .padding()
+    }
+
+    private var idleText: String {
+        if phone.readyDevice == nil { return "Connect your phone by USB to see its camera here." }
+        if phone.scrcpyPath == nil { return "Install scrcpy to see the phone's camera here (Settings › Phone)." }
+        return stream.source == .cameraApp
+            ? "See the phone's camera app here and tap it with your mouse."
+            : "See the camera picture here without the camera app."
+    }
+}
+
+struct RecordingBadge: View {
+    let since: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: since, by: 1)) { context in
+            let seconds = Int(context.date.timeIntervalSince(since))
+            HStack(spacing: 6) {
+                Circle().fill(Color.red).frame(width: 8, height: 8)
+                Text(String(format: "%d:%02d", seconds / 60, seconds % 60)).monospacedDigit()
+            }
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.black.opacity(0.55), in: Capsule())
+        }
+    }
+}
+
+/// Stand-in picture for screenshots made without a phone.
+struct DemoPicture: View {
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            let side = min(w, h * 16 / 9)
+            ZStack {
+                LinearGradient(colors: [Color(red: 0.38, green: 0.62, blue: 0.86), Color(red: 0.98, green: 0.80, blue: 0.62)],
+                               startPoint: .top, endPoint: .bottom)
+                Circle().fill(Color(red: 1, green: 0.93, blue: 0.75)).frame(width: side * 0.09).offset(x: side * 0.22, y: -side * 0.08)
+                Path { p in
+                    p.move(to: CGPoint(x: 0, y: h * 0.72))
+                    p.addLine(to: CGPoint(x: w * 0.25, y: h * 0.45))
+                    p.addLine(to: CGPoint(x: w * 0.45, y: h * 0.62))
+                    p.addLine(to: CGPoint(x: w * 0.7, y: h * 0.38))
+                    p.addLine(to: CGPoint(x: w, y: h * 0.66))
+                    p.addLine(to: CGPoint(x: w, y: h))
+                    p.addLine(to: CGPoint(x: 0, y: h))
+                }
+                .fill(Color(red: 0.24, green: 0.32, blue: 0.42))
+                Rectangle().fill(Color(red: 0.16, green: 0.22, blue: 0.27)).frame(height: h * 0.18).frame(maxHeight: .infinity, alignment: .bottom)
+            }
+            .frame(width: side, height: side * 9 / 16)
+            .frame(width: w, height: h)
+        }
     }
 }
 

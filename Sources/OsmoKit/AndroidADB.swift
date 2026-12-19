@@ -31,6 +31,9 @@ public struct AndroidDevice: Identifiable, Equatable, Hashable {
 public enum AndroidADB {
     /// Android key codes used to operate the camera app.
     public enum KeyCode: Int {
+        case home = 3
+        case back = 4
+        case appSwitch = 187
         case volumeDown = 25
         case camera = 27
         case wakeUp = 224

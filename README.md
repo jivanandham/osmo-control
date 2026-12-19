@@ -105,6 +105,9 @@ brew install android-platform-tools scrcpy
 
 | Button | What happens |
 |---|---|
+| Preview → Camera App | Shows the phone's camera app inside Osmo Control. Click on the picture to tap the phone (zoom, lens, settings) |
+| Preview → Camera Only | Shows the camera's picture inside Osmo Control, without the camera app (Android 12+) |
+| Preview → Record | Records whatever the preview shows to an MP4 in `Movies/Osmo Control` |
 | Photo mode / Video mode | Opens the camera app in that mode |
 | Shutter / Record (P) | Presses the volume key, which Google Camera uses as the shutter by default: takes a photo, or starts/stops a video |
 | Mirror phone screen | Shows the phone's screen in a Mac window. Click on it to use every camera control: zoom, lens, settings |

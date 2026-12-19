@@ -32,7 +32,7 @@ enum DemoMode {
                 : visible.first { $0.title == "Osmo Control" } ?? visible.first
             guard let window else { exit(2) }
             if window.styleMask.contains(.resizable) {
-                window.setFrame(NSRect(x: 80, y: 80, width: 1040, height: 720), display: true)
+                window.setFrame(NSRect(x: 40, y: 40, width: 1180, height: 820), display: true)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                 // The window's frame view includes the title bar and toolbar.

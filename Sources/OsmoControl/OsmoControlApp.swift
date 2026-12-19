@@ -20,6 +20,7 @@ struct OsmoControlApp: App {
     @StateObject private var store: GimbalStore
     @StateObject private var gamepad: GamepadInput
     @StateObject private var phone: PhoneController
+    @StateObject private var phoneStream = PhoneStream()
     private let keyboard: KeyboardInput
 
     init() {
@@ -37,6 +38,7 @@ struct OsmoControlApp: App {
                 .environmentObject(store)
                 .environmentObject(gamepad)
                 .environmentObject(phone)
+                .environmentObject(phoneStream)
         }
         .commands {
             CommandMenu("Gimbal") {

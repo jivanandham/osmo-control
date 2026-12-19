@@ -99,6 +99,10 @@ final class PhoneController: ObservableObject {
         adb({ AndroidADB.keyEvent(key, serial: $0) }, done: "Shutter pressed")
     }
 
+    func press(_ key: AndroidADB.KeyCode) {
+        adb({ AndroidADB.keyEvent(key, serial: $0) }, done: "Pressed \(key)")
+    }
+
     func wake() {
         adb({ AndroidADB.keyEvent(.wakeUp, serial: $0) }, done: "Screen woken (unlock the phone if it is locked)")
     }
