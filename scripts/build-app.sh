@@ -4,6 +4,24 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# SwiftUI's macros (@State etc.) ship only with the full Xcode app, not the Command Line Tools.
+if [[ "$(xcode-select -p 2>/dev/null)" == *CommandLineTools* ]]; then
+  if [[ -d /Applications/Xcode.app ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+    echo "Using Xcode at $DEVELOPER_DIR"
+  else
+    cat >&2 <<'MSG'
+error: building the app needs the full Xcode app, but only the Command Line Tools are installed
+       (they lack SwiftUI's macro plugin, so the build fails with "SwiftUIMacros ... not found").
+
+Either:
+  • download the ready-made OsmoControl.dmg from the repository's Releases page (no Xcode needed), or
+  • install Xcode from the Mac App Store, open it once, then run this script again.
+MSG
+    exit 1
+  fi
+fi
+
 ARCHS=()
 if [[ "${UNIVERSAL:-0}" == "1" ]]; then ARCHS=(--arch arm64 --arch x86_64); fi
 VERSION="${VERSION:-1.0}"

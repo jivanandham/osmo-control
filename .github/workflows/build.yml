@@ -4,11 +4,13 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  release:
+    types: [published]
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write # attach the .dmg to GitHub Releases on version tags
+  contents: write # attach the .dmg to GitHub Releases
 
 jobs:
   build:
@@ -22,7 +24,7 @@ jobs:
       - name: Build app, DMG and CLI (Apple silicon + Intel)
         env:
           UNIVERSAL: "1"
-          VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '1.0' }}
+          VERSION: ${{ github.event.release.tag_name || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '1.0' }}
         run: |
           VERSION="${VERSION#v}" ./scripts/build-app.sh
           lipo -info "build/Osmo Control.app/Contents/MacOS/OsmoControl"
@@ -36,10 +38,11 @@ jobs:
             build/OsmoControl.dmg
             build/osmoctl.zip
 
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Attach to GitHub Release
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.event.release.tag_name || github.ref_name }}
           files: |
             build/OsmoControl.dmg
             build/osmoctl.zip

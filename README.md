@@ -32,11 +32,11 @@ xattr -dr com.apple.quarantine "/Applications/Osmo Control.app"
 
 4. Allow Bluetooth when asked.
 
-To publish a release, push a version tag (for example `v1.0.0`). The workflow attaches the DMG and the CLI to a GitHub Release.
+To publish a new version, create a GitHub Release (for example tag `v1.1.0`) on the repository page. The workflow builds the app and attaches the DMG and the CLI to that release automatically.
 
 ## Build it yourself
 
-Requires Xcode 15+ or the Xcode Command Line Tools (Swift 5.9+).
+Requires the full **Xcode** app (15 or later). The Command Line Tools alone are not enough: they lack the SwiftUI macro plugin, and the build fails with `SwiftUIMacros ... not found`. The script uses `/Applications/Xcode.app` automatically when it is installed.
 
 ```bash
 cd OsmoControl
