@@ -11,7 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DemoMode.scheduleSnapshot()
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// Keeps running when the window closes, so the menu bar controls stay available.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
 @main
@@ -33,7 +34,7 @@ struct OsmoControlApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Osmo Control") {
+        WindowGroup("Osmo Control", id: "main") {
             ContentView()
                 .environmentObject(store)
                 .environmentObject(gamepad)
@@ -61,7 +62,9 @@ struct OsmoControlApp: App {
                     .disabled(store.currentDeviceID == nil)
             }
             CommandMenu("Phone") {
-                Button("Shutter / Record (P)") { phone.shutter() }
+                Button("Shutter / Record") { phone.shutter() }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                    .disabled(phone.readyDevice == nil)
                 Button("Open Camera in Photo Mode") { phone.openCamera(video: false) }
                 Button("Open Camera in Video Mode") { phone.openCamera(video: true) }
                 Divider()
@@ -73,12 +76,72 @@ struct OsmoControlApp: App {
             }
         }
 
+        MenuBarExtra("Osmo Control", systemImage: "camera.aperture") {
+            MenuBarControls()
+                .environmentObject(store)
+                .environmentObject(phone)
+        }
+
         Settings {
             SettingsView()
                 .environmentObject(store)
                 .environmentObject(phone)
                 .environmentObject(gamepad)
         }
+    }
+}
+
+/// The icon at the top right of the screen: the main gimbal and phone actions,
+/// available while the window is closed or another app is in front.
+struct MenuBarControls: View {
+    @EnvironmentObject var store: GimbalStore
+    @EnvironmentObject var phone: PhoneController
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Text(gimbalStatus)
+        Text(phone.readyDevice.map { "Phone: \($0.displayName)" } ?? "Phone: not connected")
+        Divider()
+        Picker("Orientation", selection: Binding(get: { store.orientation },
+                                                 set: { store.setOrientation($0) })) {
+            ForEach(GimbalOrientation.allCases, id: \.self) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.inline)
+        .disabled(!store.isReady)
+        Button("Recenter") { store.recenter() }
+            .keyboardShortcut("r", modifiers: .command)
+            .disabled(!store.isReady)
+        Button("Stop Motion") { store.stopMotion() }
+            .keyboardShortcut(".", modifiers: .command)
+            .disabled(!store.isReady)
+        Divider()
+        Button(phone.videoMode ? "Start / Stop Recording" : "Take Photo") { phone.shutter() }
+            .keyboardShortcut("p", modifiers: [.command, .shift])
+            .disabled(phone.readyDevice == nil)
+        Picker("Camera Mode", selection: Binding(get: { phone.videoMode },
+                                                 set: { phone.openCamera(video: $0) })) {
+            Text("Photo").tag(false)
+            Text("Video").tag(true)
+        }
+        .pickerStyle(.inline)
+        .disabled(phone.readyDevice == nil)
+        Divider()
+        Button("Show Osmo Control") {
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        .keyboardShortcut("0", modifiers: .command)
+        Button("Quit Osmo Control") { NSApp.terminate(nil) }
+            .keyboardShortcut("q", modifiers: .command)
+    }
+
+    private var gimbalStatus: String {
+        if store.isReady {
+            let name = store.devices.first { $0.id == store.currentDeviceID }?.name ?? "Connected"
+            let battery = store.batteryPercent.map { " · \($0)%" } ?? ""
+            return "Gimbal: \(name)\(battery)"
+        }
+        return store.status.isConnecting ? "Gimbal: connecting…" : "Gimbal: not connected"
     }
 }
 #else
