@@ -2,8 +2,8 @@
 import AppKit
 import GameController
 
-/// Arrow keys pan and tilt (A/D also pan), Q/E roll, Shift = precision (¼ speed),
-/// S = portrait, W = landscape, O = toggle, C = recenter, Esc = stop, P = phone shutter. Ignored while a text field has focus.
+/// Arrow keys / WASD pan and tilt, Q/E roll, Shift = precision (¼ speed),
+/// C = recenter, O = landscape/portrait, Esc = stop, P = phone shutter. Ignored while a text field has focus.
 @MainActor
 final class KeyboardInput {
     private weak var store: GimbalStore?
@@ -15,10 +15,8 @@ final class KeyboardInput {
     private enum Key {
         static let left: Set<UInt16> = [123, 0]    // ←, A
         static let right: Set<UInt16> = [124, 2]   // →, D
-        static let down: Set<UInt16> = [125]       // ↓
-        static let up: Set<UInt16> = [126]         // ↑
-        static let portrait: UInt16 = 1            // S
-        static let landscape: UInt16 = 13          // W
+        static let down: Set<UInt16> = [125, 1]    // ↓, S
+        static let up: Set<UInt16> = [126, 13]     // ↑, W
         static let rollLeft: UInt16 = 12           // Q
         static let rollRight: UInt16 = 14          // E
         static let recenter: UInt16 = 8            // C
@@ -57,14 +55,12 @@ final class KeyboardInput {
             if code == Key.recenter && !event.isARepeat { store.recenter(); return true }
             if code == Key.shutter && !event.isARepeat { phone?.shutter(); return true }
             if code == Key.orientation && !event.isARepeat { store.toggleOrientation(); return true }
-            if code == Key.portrait && !event.isARepeat { store.setOrientation(.portrait); return true }
-            if code == Key.landscape && !event.isARepeat { store.setOrientation(.landscape); return true }
             if code == Key.escape { releaseAll(); store.stopMotion(); return true }
             guard Key.movement.contains(code) else { return false }
             pressed.insert(code)
         case .keyUp:
             guard Key.movement.contains(code) || code == Key.recenter || code == Key.shutter
-                    || code == Key.orientation || code == Key.portrait || code == Key.landscape else { return false }
+                    || code == Key.orientation else { return false }
             pressed.remove(code)
         default:
             return false

@@ -94,7 +94,7 @@ struct ControlColumn: View {
                     .labelsHidden()
                     .frame(width: 240)
                     .disabled(!store.isReady)
-                    .help("Portrait (S) · Landscape (W) · Switch (O)")
+                    .help("Turn the phone with the roll motor (O)")
                     if store.orientation == .portrait {
                         OpenSettingsButton(tab: .general) {
                             Text("Moving the wrong way? Adjust in Settings…").font(.caption)
@@ -123,7 +123,7 @@ struct ControlColumn: View {
                     }
                     .frame(width: 260)
                     Spacer(minLength: 0)
-                    Text("Arrows pan and tilt · S portrait · W landscape · P shutter")
+                    Text("Arrow keys pan and tilt · Shift for fine moves · P shutter")
                         .font(.caption).foregroundStyle(.tertiary)
                 }
                 .disabled(!store.isReady)
@@ -964,14 +964,11 @@ struct GeneralSettings: View {
                     .footerText()
             }
             Section("Keyboard Shortcuts") {
-                LabeledContent("Pan", value: "← →  or  A D")
-                LabeledContent("Tilt", value: "↑ ↓")
+                LabeledContent("Pan and tilt", value: "Arrow keys or W A S D")
                 LabeledContent("Roll", value: "Q  E")
                 LabeledContent("Fine movement", value: "Hold Shift")
                 LabeledContent("Recenter", value: "C")
-                LabeledContent("Portrait", value: "S")
-                LabeledContent("Landscape", value: "W")
-                LabeledContent("Switch landscape / portrait", value: "O")
+                LabeledContent("Landscape / Portrait", value: "O")
                 LabeledContent("Stop", value: "Esc")
                 LabeledContent("Phone shutter", value: "P")
             }
