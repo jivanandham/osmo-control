@@ -1,0 +1,45 @@
+name: Build macOS app
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # attach the .dmg to GitHub Releases on version tags
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run protocol tests
+        run: swift test
+
+      - name: Build app, DMG and CLI (Apple silicon + Intel)
+        env:
+          UNIVERSAL: "1"
+          VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '1.0' }}
+        run: |
+          VERSION="${VERSION#v}" ./scripts/build-app.sh
+          lipo -info "build/Osmo Control.app/Contents/MacOS/OsmoControl"
+          cd build && zip -qr osmoctl.zip osmoctl
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: OsmoControl
+          path: |
+            build/OsmoControl.dmg
+            build/osmoctl.zip
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build/OsmoControl.dmg
+            build/osmoctl.zip

@@ -18,12 +18,25 @@ A native macOS app (and command-line tool) that controls a **DJI Osmo Mobile** g
 
 The protocol is reverse-engineered and DJI doesn't support it. Use at your own risk.
 
-## Requirements
+## Install (no Xcode needed)
 
-- macOS 13 Ventura or later. Apple silicon and Intel both work.
-- Xcode 15+ or the Xcode Command Line Tools (Swift 5.9+).
+GitHub builds the app on every push. It runs on macOS 13 Ventura or later, on Apple silicon and Intel.
 
-## Build and run
+1. Download `OsmoControl.dmg`. Tagged versions are on the repository's **Releases** page. For the latest build, open the **Actions** tab, pick the newest *Build macOS app* run and download the **OsmoControl** artifact.
+2. Open the DMG and drag **Osmo Control** into **Applications**.
+3. The app isn't signed with a paid Apple Developer ID, so the first time macOS says it can't verify the app. Open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. Or run:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Osmo Control.app"
+```
+
+4. Allow Bluetooth when asked.
+
+To publish a release, push a version tag (for example `v1.0.0`). The workflow attaches the DMG and the CLI to a GitHub Release.
+
+## Build it yourself
+
+Requires Xcode 15+ or the Xcode Command Line Tools (Swift 5.9+).
 
 ```bash
 cd OsmoControl
@@ -36,6 +49,8 @@ cd OsmoControl
 ```bash
 open "build/Osmo Control.app"
 ```
+
+The script also produces `build/OsmoControl.dmg` (drag-to-install) and `build/osmoctl`.
 
 The first launch asks for Bluetooth permission. Allow it. If you denied it earlier, go to **System Settings → Privacy & Security → Bluetooth**.
 
@@ -140,8 +155,9 @@ Sources/OsmoKit/        DUML framing, CRCs, gimbal commands, CoreBluetooth trans
 Sources/OsmoControl/    SwiftUI app: UI, keyboard + game controller input, control loop
 Sources/osmoctl/        command-line tool
 Tests/OsmoKitTests/     protocol tests (run on macOS or Linux)
-Resources/Info.plist    app bundle metadata (Bluetooth usage description)
-scripts/build-app.sh    builds and ad-hoc signs the .app and CLI
+Resources/               Info.plist (Bluetooth usage description) and AppIcon.png
+.github/workflows/       macOS build: tests, universal .app, DMG, releases
+scripts/build-app.sh    builds and ad-hoc signs the .app, DMG and CLI
 ```
 
 ## Troubleshooting
