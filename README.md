@@ -1,0 +1,156 @@
+# Osmo Control
+
+A native macOS app (and command-line tool) that controls a **DJI Osmo Mobile** gimbal from a Mac mini or MacBook Pro over Bluetooth LE. You don't need a phone or the DJI Mimo app.
+
+- **Live control:** an on-screen joystick, the keyboard (arrows/WASD), or any game controller (Xbox, PlayStation or MFi).
+- **Move to angle:** absolute or relative yaw, pitch and roll, with a set move time.
+- **Timed pan:** slow, steady pans over many minutes, for time-lapses and product shots.
+- **Battery** readout, and attitude when the gimbal reports it.
+- **Protocol console:** send raw DUML commands and watch the packets coming in, to explore models that aren't supported yet.
+- **`osmoctl`:** a CLI for scripts, Stream Deck, Shortcuts and OBS.
+
+## Compatibility
+
+| Model | Status |
+|---|---|
+| Osmo Mobile 2, 3, 4 | The protocol was checked on real hardware by the [om-research](https://github.com/alkersan/om-research) project. This app sends byte-for-byte the same commands. |
+| Osmo Mobile 5 / OM SE / 6 / 7 / 8 | **Untested.** If the gimbal exposes BLE service `FFF0`, it will probably work. Newer firmware may require an authentication handshake. If so, the app tells you the control service wasn't found or nothing moves, and you can use the console to experiment. |
+
+The protocol is reverse-engineered and DJI doesn't support it. Use at your own risk.
+
+## Requirements
+
+- macOS 13 Ventura or later. Apple silicon and Intel both work.
+- Xcode 15+ or the Xcode Command Line Tools (Swift 5.9+).
+
+## Build and run
+
+```bash
+cd OsmoControl
+```
+
+```bash
+./scripts/build-app.sh
+```
+
+```bash
+open "build/Osmo Control.app"
+```
+
+The first launch asks for Bluetooth permission. Allow it. If you denied it earlier, go to **System Settings → Privacy & Security → Bluetooth**.
+
+You can also open `Package.swift` in Xcode and run the `OsmoControl` scheme. You can also run `swift run OsmoControl` from Terminal. In that case Terminal is the app that needs Bluetooth permission.
+
+## Connecting
+
+1. Unfold the Osmo and power it on.
+2. **Disconnect it from your phone.** Close DJI Mimo or turn off the phone's Bluetooth. The gimbal accepts only one controller at a time.
+3. The app scans automatically. Click **Connect** next to the device. Its name usually starts with `OM`. Gimbals are listed first, and **Show all Bluetooth devices** shows everything.
+4. The app remembers the gimbal and reconnects automatically on later launches, and also after the link drops.
+
+If the gimbal is paired to the Mac as a Bluetooth keyboard (the shutter button uses HID), it shows up as *Paired with this Mac*. You can still connect to it.
+
+## Controls
+
+| Input | Action |
+|---|---|
+| ← → / A D | Pan (yaw) |
+| ↑ ↓ / W S | Tilt (pitch) |
+| Q / E | Roll |
+| hold Shift | Precision mode (¼ speed) |
+| C or ⌘R | Recenter |
+| Esc or ⌘. | Stop |
+| Game controller left stick | Pan / tilt |
+| Right stick X | Roll |
+| A / ✕ | Recenter |
+| B / ◯ | Stop |
+| L1 / R1 | Max speed −/+ 10°/s |
+
+Live control sends speed commands at 10 Hz. Each command only lasts 0.3 s, so the gimbal stops by itself if the Mac sleeps or the app quits mid-move.
+
+## Command-line tool
+
+`build/osmoctl` is built next to the app:
+
+```bash
+osmoctl scan
+```
+
+```bash
+osmoctl move --yaw 45 --pitch -10 --time 2
+```
+
+```bash
+osmoctl move --yaw 90 --relative
+```
+
+```bash
+osmoctl speed --yaw 20 --seconds 5
+```
+
+```bash
+osmoctl recenter
+```
+
+```bash
+osmoctl monitor --seconds 30
+```
+
+```bash
+osmoctl send 04 0c 00 00 00 00 00 00 80 05
+```
+
+Pass `--device <name or UUID fragment>` to choose a gimbal when more than one is nearby. When you run it from Terminal, macOS asks you to give Terminal Bluetooth access.
+
+## Protocol summary
+
+The gimbal uses DJI's **DUML** framing over a vendor GATT service:
+
+| | UUID |
+|---|---|
+| Service | `0000FFF0-0000-1000-8000-00805F9B34FB` |
+| Write (commands) | `FFF5` |
+| Notify (replies / telemetry) | `FFF4` |
+
+```
+0x55 | len:10 bits + ver:6 bits (LE) | crc8 | sender | receiver | seq (LE16) | cmdType | cmdSet | cmdId | payload | crc16 (LE)
+crc8:  reflected poly 0x31,   seed 0x77,   over bytes 0-2
+crc16: reflected poly 0x1021, seed 0x3692, over everything before the crc16
+```
+
+Gimbal rotation uses `sender 0x02 → receiver 0x04`, cmdSet `0x04`, cmdId `0x14` (angle) or `0x0C` (speed):
+
+```
+yaw:int16  roll:int16  pitch:int16  mode:uint8  time:uint8
+units: 0.1° (or 0.1°/s), time in 0.1 s; mode 0x04 relative, 0x05 absolute, 0x80 speed
+```
+
+Telemetry: `05:06` is the battery push (`payload[0]` = %, last byte = charging). `04:05` is decoded as an attitude push. The attitude decoding is experimental: other DJI gimbals use that format, and it isn't confirmed on the Osmo.
+
+Everything above lives in `Sources/OsmoKit`. The unit tests in `Tests/OsmoKitTests` check it against packets captured from DJI's own app.
+
+```bash
+swift test
+```
+
+## Project layout
+
+```
+Sources/OsmoKit/        DUML framing, CRCs, gimbal commands, CoreBluetooth transport
+Sources/OsmoControl/    SwiftUI app: UI, keyboard + game controller input, control loop
+Sources/osmoctl/        command-line tool
+Tests/OsmoKitTests/     protocol tests (run on macOS or Linux)
+Resources/Info.plist    app bundle metadata (Bluetooth usage description)
+scripts/build-app.sh    builds and ad-hoc signs the .app and CLI
+```
+
+## Troubleshooting
+
+- **Gimbal not listed:** it is probably still connected to your phone, or it is folded or asleep. Turn on *Show all Bluetooth devices*.
+- **"Does not expose the Osmo control service":** the model or firmware uses a different service. The log lists every service and characteristic the gimbal reports. Please share that list.
+- **Connected but it doesn't move:** open the console, turn on *Log incoming packets*, and try **Recenter**. If no `04:xx` replies arrive, the firmware probably needs a handshake that isn't implemented yet.
+- **Permission prompt never appears:** run the bundled `.app` from `build/`, not a bare binary, or reset the permission with `tccutil reset BluetoothAlways local.osmocontrol.app`.
+
+## Credits
+
+The protocol details come from Dmytro Aleksandrov's [om-research](https://github.com/alkersan/om-research) (MIT). That project has no code in this app.
