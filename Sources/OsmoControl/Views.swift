@@ -22,7 +22,7 @@ struct SnapSlider: View {
 
 extension View {
     /// Left-aligned section footers read better than the default for longer notes.
-    func footerText() -> some View { frame(maxWidth: .infinity, alignment: .leading) }
+    func footerText() -> some View { multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading) }
 }
 
 // MARK: - Main window: every control on one screen
