@@ -25,7 +25,8 @@ enum DemoMode {
     static func scheduleSnapshot() {
         guard let path = snapshotPath else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-            let visible = NSApp.windows.filter { $0.isVisible }
+            // Titled windows only: skips the menu bar icon's window.
+            let visible = NSApp.windows.filter { $0.isVisible && $0.styleMask.contains(.titled) }
             let isSettings = page?.hasPrefix("settings") == true
             let window = isSettings
                 ? visible.first { $0.title != "Osmo Control" }
