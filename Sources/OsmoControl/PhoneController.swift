@@ -90,13 +90,26 @@ final class PhoneController: ObservableObject {
 
     func openCamera(video: Bool) {
         videoMode = video
-        adb({ AndroidADB.openCamera(video: video, serial: $0) }, done: video ? "Opened camera in video mode" : "Opened camera in photo mode")
+        withCameraApp { [weak self] in
+            self?.adb({ AndroidADB.openCamera(video: video, serial: $0) },
+                      done: video ? "Opened camera in video mode" : "Opened camera in photo mode")
+        }
     }
 
     /// Takes a photo, or starts/stops recording when the camera app is in video mode.
     func shutter() {
         let key = shutterKey.code
-        adb({ AndroidADB.keyEvent(key, serial: $0) }, done: "Shutter pressed")
+        withCameraApp { [weak self] in
+            self?.adb({ AndroidADB.keyEvent(key, serial: $0) }, done: "Shutter pressed")
+        }
+    }
+
+    /// Set by PhoneStream. Android lets one app use a camera at a time, so while the preview
+    /// streams the camera directly it must hand the camera back before the Camera app is used.
+    var prepareForCameraApp: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
+
+    private func withCameraApp(_ action: @escaping @MainActor () -> Void) {
+        if let prepare = prepareForCameraApp { prepare(action) } else { action() }
     }
 
     func press(_ key: AndroidADB.KeyCode) {
@@ -245,7 +258,7 @@ final class PhoneController: ObservableObject {
         }
     }
 
-    private func report(_ message: String) {
+    func report(_ message: String) {
         lastMessage = message
     }
 

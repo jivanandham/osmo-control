@@ -54,6 +54,26 @@ final class PhoneStream: ObservableObject {
     }
 
     var isActive: Bool { state == .starting || state == .streaming }
+
+    /// Photo/Video and the shutter drive the phone's Camera app. While Camera Only holds the
+    /// camera, the app would take it away and break the stream, so switch the preview to the
+    /// Camera App view first and run the action once that stream is up.
+    func attach(_ phone: PhoneController) {
+        phone.prepareForCameraApp = { [weak self, weak phone] action in
+            guard let self, let phone, self.source == .cameraOnly, self.isActive else { return action() }
+            self.source = .cameraApp
+            phone.report("Preview switched to Camera App: the phone's Camera app needs the camera")
+            self.start(phone: phone)
+            Task { @MainActor [weak self] in
+                for _ in 0..<40 {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    guard let self, self.state == .starting else { break }
+                }
+                try? await Task.sleep(nanoseconds: 800_000_000) // let the Camera app open the camera
+                action()
+            }
+        }
+    }
     var acceptsTouches: Bool { source == .cameraApp && state == .streaming }
 
     // MARK: Start / stop
@@ -70,7 +90,11 @@ final class PhoneStream: ObservableObject {
             return
         }
         state = .starting
-        if source == .cameraApp { phone.openCamera(video: phone.videoMode) }
+        if source == .cameraApp {
+            phone.openCamera(video: phone.videoMode)
+        } else {
+            phone.press(.home) // close the Camera app so it lets go of the camera
+        }
 
         let session = StreamSession(adb: adb, scrcpy: scrcpy, serial: device.serial,
                                     source: source == .cameraApp ? .screen : .camera(back: backCamera))
@@ -133,7 +157,11 @@ final class PhoneStream: ObservableObject {
         case let .failed(message):
             stopRecording()
             session = nil
-            state = .failed(message)
+            if source == .cameraOnly, message.localizedCaseInsensitiveContains("camera") {
+                state = .failed("Another app on the phone took the camera. Close the phone's Camera app and try again, or use Camera App view.")
+            } else {
+                state = .failed(message)
+            }
         case let .videoSize(size):
             videoSize = size
         case let .config(description):

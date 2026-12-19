@@ -22,7 +22,7 @@ struct OsmoControlApp: App {
     @StateObject private var store: GimbalStore
     @StateObject private var gamepad: GamepadInput
     @StateObject private var phone: PhoneController
-    @StateObject private var phoneStream = PhoneStream()
+    @StateObject private var phoneStream: PhoneStream
     private let keyboard: KeyboardInput
 
     init() {
@@ -31,6 +31,9 @@ struct OsmoControlApp: App {
         _store = StateObject(wrappedValue: store)
         _phone = StateObject(wrappedValue: phone)
         _gamepad = StateObject(wrappedValue: GamepadInput(store: store, phone: phone))
+        let phoneStream = PhoneStream()
+        phoneStream.attach(phone)
+        _phoneStream = StateObject(wrappedValue: phoneStream)
         keyboard = KeyboardInput(store: store, phone: phone)
     }
 

@@ -380,7 +380,7 @@ struct PhonePreview: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-                .help("Camera App shows the phone's camera app and lets you tap it. Camera Only shows a clean picture.")
+                .help("Camera App shows the phone's camera app and lets you tap it. Camera Only shows a clean picture; Photo, Video and the shutter switch back to Camera App, because only one app can use the camera.")
 
                 if stream.source == .cameraOnly {
                     Picker("Lens", selection: Binding(get: { stream.backCamera }, set: { newValue in
