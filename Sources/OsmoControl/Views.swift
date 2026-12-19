@@ -85,6 +85,16 @@ struct ControlColumn: View {
                         RoundAction(title: "Stop", icon: "stop.fill") { store.stopMotion() }
                             .help("Stop (Esc)")
                     }
+                    Picker("Orientation", selection: Binding(get: { store.orientation },
+                                                             set: { store.setOrientation($0) })) {
+                        Label("Landscape", systemImage: "rectangle").tag(GimbalOrientation.landscape)
+                        Label("Portrait", systemImage: "rectangle.portrait").tag(GimbalOrientation.portrait)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 240)
+                    .disabled(!store.isReady)
+                    .help("Turn the phone with the roll motor (O)")
                     Picker("Camera mode", selection: Binding(get: { phone.videoMode },
                                                              set: { phone.openCamera(video: $0) })) {
                         Text("Photo").tag(false)
@@ -929,6 +939,7 @@ struct GeneralSettings: View {
                 LabeledContent("Roll", value: "Q  E")
                 LabeledContent("Fine movement", value: "Hold Shift")
                 LabeledContent("Recenter", value: "C")
+                LabeledContent("Landscape / Portrait", value: "O")
                 LabeledContent("Stop", value: "Esc")
                 LabeledContent("Phone shutter", value: "P")
             }

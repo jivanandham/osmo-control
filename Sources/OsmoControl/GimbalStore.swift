@@ -51,6 +51,11 @@ final class GimbalStore: ObservableObject {
     @Published private(set) var gamepadVector: (yaw: Double, pitch: Double, roll: Double) = (0, 0, 0)
     @Published private(set) var output: (yaw: Double, pitch: Double, roll: Double) = (0, 0, 0)
     @Published var keyboardEnabled = true
+    /// Landscape or portrait, turned with the roll motor. Remembered so Recenter keeps it.
+    @Published private(set) var orientation: GimbalOrientation =
+        GimbalOrientation(rawValue: UserDefaults.standard.string(forKey: "orientation") ?? "") ?? .landscape {
+        didSet { UserDefaults.standard.set(orientation.rawValue, forKey: "orientation") }
+    }
 
     // Timed pan
     @Published private(set) var timedPanRemaining: TimeInterval?
@@ -172,8 +177,22 @@ final class GimbalStore: ObservableObject {
 
     func recenter() {
         cancelTimedPan()
-        send(GimbalProtocol.recenter(duration: 1.0, sequence: bluetooth.nextSequence()))
+        send(GimbalProtocol.recenter(duration: 1.0, orientation: orientation, sequence: bluetooth.nextSequence()))
     }
+
+    /// Turns the phone between landscape and portrait (roll 0° / 90°) and recenters pan and tilt.
+    func setOrientation(_ new: GimbalOrientation) {
+        cancelTimedPan()
+        guard isReady || DemoMode.isOn else {
+            append(.info, "Connect the gimbal to switch to \(new.title.lowercased())")
+            return
+        }
+        orientation = new
+        append(.info, "Switching to \(new.title.lowercased())")
+        send(GimbalProtocol.orientation(new, sequence: bluetooth.nextSequence()))
+    }
+
+    func toggleOrientation() { setOrientation(orientation.toggled) }
 
     func stopMotion() {
         cancelTimedPan()

@@ -3,7 +3,7 @@ import AppKit
 import GameController
 
 /// Arrow keys / WASD pan and tilt, Q/E roll, Shift = precision (¼ speed),
-/// C = recenter, Esc = stop, P = phone shutter. Ignored while a text field has focus.
+/// C = recenter, O = landscape/portrait, Esc = stop, P = phone shutter. Ignored while a text field has focus.
 @MainActor
 final class KeyboardInput {
     private weak var store: GimbalStore?
@@ -21,6 +21,7 @@ final class KeyboardInput {
         static let rollRight: UInt16 = 14          // E
         static let recenter: UInt16 = 8            // C
         static let shutter: UInt16 = 35            // P
+        static let orientation: UInt16 = 31        // O
         static let escape: UInt16 = 53
         static let movement = left.union(right).union(down).union(up).union([rollLeft, rollRight])
     }
@@ -53,11 +54,13 @@ final class KeyboardInput {
         case .keyDown:
             if code == Key.recenter && !event.isARepeat { store.recenter(); return true }
             if code == Key.shutter && !event.isARepeat { phone?.shutter(); return true }
+            if code == Key.orientation && !event.isARepeat { store.toggleOrientation(); return true }
             if code == Key.escape { releaseAll(); store.stopMotion(); return true }
             guard Key.movement.contains(code) else { return false }
             pressed.insert(code)
         case .keyUp:
-            guard Key.movement.contains(code) || code == Key.recenter || code == Key.shutter else { return false }
+            guard Key.movement.contains(code) || code == Key.recenter || code == Key.shutter
+                    || code == Key.orientation else { return false }
             pressed.remove(code)
         default:
             return false
@@ -84,6 +87,7 @@ final class KeyboardInput {
 
 /// Any MFi / Xbox / PlayStation controller: left stick pans and tilts, right stick X rolls,
 /// A / Cross recenters, B / Circle stops, X / Square fires the phone shutter,
+/// Y / Triangle switches landscape and portrait,
 /// shoulder buttons change max speed.
 @MainActor
 final class GamepadInput: ObservableObject {
@@ -131,6 +135,9 @@ final class GamepadInput: ObservableObject {
         }
         pad.buttonX.pressedChangedHandler = { [weak self] _, _, pressed in
             if pressed { Task { @MainActor in self?.phone?.shutter() } }
+        }
+        pad.buttonY.pressedChangedHandler = { [weak self] _, _, pressed in
+            if pressed { Task { @MainActor in self?.store?.toggleOrientation() } }
         }
         pad.rightShoulder.pressedChangedHandler = { [weak self] _, _, pressed in
             if pressed { Task { @MainActor in if let s = self?.store { s.maxSpeed = min(180, s.maxSpeed + 10) } } }

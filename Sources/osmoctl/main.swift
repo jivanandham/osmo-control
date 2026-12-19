@@ -8,7 +8,8 @@ USAGE
   osmoctl scan [--seconds 8]
   osmoctl move   [--yaw D] [--pitch D] [--roll D] [--time S] [--relative]
   osmoctl speed  [--yaw D/s] [--pitch D/s] [--roll D/s] [--seconds S]
-  osmoctl recenter [--time S]
+  osmoctl recenter [--time S] [--portrait]
+  osmoctl portrait | landscape [--time S]
   osmoctl send <cmdSet> <cmdId> [payload hex…]
   osmoctl raw <hex bytes…>
   osmoctl monitor [--seconds S]
@@ -145,8 +146,17 @@ case "move":
 
 case "recenter":
     let time = number("time", 1.0)
+    let orientation: GimbalOrientation = flag("portrait") ? .portrait : .landscape
     withGimbal {
-        ble.send(GimbalProtocol.recenter(duration: time, sequence: ble.nextSequence()))
+        ble.send(GimbalProtocol.recenter(duration: time, orientation: orientation, sequence: ble.nextSequence()))
+        finish(after: time + 0.3)
+    }
+
+case "portrait", "landscape":
+    let time = number("time", 1.2)
+    let orientation: GimbalOrientation = command == "portrait" ? .portrait : .landscape
+    withGimbal {
+        ble.send(GimbalProtocol.orientation(orientation, duration: time, sequence: ble.nextSequence()))
         finish(after: time + 0.3)
     }
 

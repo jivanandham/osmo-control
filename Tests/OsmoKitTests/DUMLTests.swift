@@ -54,6 +54,18 @@ final class DUMLTests: XCTestCase {
         XCTAssertEqual(frame.payload[7], 255)
     }
 
+    func testOrientationUsesAbsoluteRoll() {
+        let portrait = GimbalProtocol.orientation(.portrait, duration: 1.2, sequence: 1)
+        XCTAssertEqual(portrait.commandSet, 0x04)
+        XCTAssertEqual(portrait.commandID, 0x14)
+        // yaw 0, roll +90.0° (900 = 0x0384 LE), pitch 0, absolute, 1.2 s
+        XCTAssertEqual(Array(portrait.payload), [0x00, 0x00, 0x84, 0x03, 0x00, 0x00, 0x05, 0x0C])
+        let back = GimbalProtocol.recenter(orientation: .portrait, sequence: 2)
+        XCTAssertEqual(Array(back.payload[2..<4]), [0x84, 0x03])
+        XCTAssertEqual(Array(GimbalProtocol.recenter(sequence: 3).payload[2..<4]), [0x00, 0x00])
+        XCTAssertEqual(GimbalOrientation.portrait.toggled, .landscape)
+    }
+
     func testRejectsCorruptPackets() {
         var bad = captured[0]
         bad[12] ^= 0xFF

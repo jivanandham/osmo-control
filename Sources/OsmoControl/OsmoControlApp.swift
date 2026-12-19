@@ -45,6 +45,11 @@ struct OsmoControlApp: App {
                 Button("Recenter") { store.recenter() }
                     .keyboardShortcut("r", modifiers: .command)
                     .disabled(!store.isReady)
+                Button(store.orientation == .portrait ? "Switch to Landscape" : "Switch to Portrait") {
+                    store.toggleOrientation()
+                }
+                .keyboardShortcut("o", modifiers: .command)
+                .disabled(!store.isReady)
                 Button("Stop Motion") { store.stopMotion() }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!store.isReady)

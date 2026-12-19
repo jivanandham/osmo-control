@@ -74,7 +74,8 @@ If the gimbal is paired to the Mac as a Bluetooth keyboard (the shutter button u
 | ↑ ↓ / W S | Tilt (pitch) |
 | Q / E | Roll |
 | hold Shift | Precision mode (¼ speed) |
-| C or ⌘R | Recenter |
+| C or ⌘R | Recenter (keeps the current orientation) |
+| O or ⌘O | Switch landscape / portrait |
 | P | Phone shutter (photo, or start/stop recording) |
 | Esc or ⌘. | Stop |
 | Game controller left stick | Pan / tilt |
@@ -82,7 +83,10 @@ If the gimbal is paired to the Mac as a Bluetooth keyboard (the shutter button u
 | A / ✕ | Recenter |
 | B / ◯ | Stop |
 | X / □ | Phone shutter |
+| Y / △ | Switch landscape / portrait |
 | L1 / R1 | Max speed −/+ 10°/s |
+
+**Landscape / portrait:** the switch under the joystick turns the phone with the roll motor (absolute roll 90° for portrait, 0° for landscape). DJI hasn't published a dedicated orientation command, so this is the same rotate command the joystick uses. Some firmware limits how far roll can go. If yours stops short, turn the clamp by hand or use the gimbal's own button (on most OM models, a double or triple press of M or the trigger). From the terminal: `osmoctl portrait` / `osmoctl landscape`.
 
 Live control sends speed commands at 10 Hz. Each command only lasts 0.3 s, so the gimbal stops by itself if the Mac sleeps or the app quits mid-move.
 
