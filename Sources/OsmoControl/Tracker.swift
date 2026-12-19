@@ -250,6 +250,7 @@ final class SubjectTracker: ObservableObject {
     }
 
     private func calibrationFailed() {
+        guard !Task.isCancelled else { return } // stopped or restarted meanwhile
         calibration = nil
         state = .failed
         store?.clearTracking()
