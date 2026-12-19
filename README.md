@@ -5,6 +5,7 @@ A native macOS app (and command-line tool) that controls a **DJI Osmo Mobile** g
 - **Live control:** an on-screen joystick, the keyboard (arrows/WASD), or any game controller (Xbox, PlayStation or MFi).
 - **Move to angle** (Settings › Motion): absolute or relative yaw, pitch and roll, with a set move time.
 - **Time-lapse** (Settings › Motion): slow, steady pans over many minutes, optionally with a phone photo every few seconds. A running time-lapse shows under the preview with a Stop button.
+- **Subject tracking:** keeps a face, a person or an object you box in the middle of the picture, using Apple's Vision framework on the phone's live view. It's like ActiveTrack, but it runs on the Mac.
 - **Battery** readout, and attitude when the gimbal reports it.
 - **Phone camera over USB:** control the phone on the gimbal (tested target: Pixel 6a): open photo/video mode, take a photo or start/stop recording, see a live view on the Mac, copy new photos to the Mac, and take photos automatically during a timed pan.
 - **Protocol console:** send raw DUML commands and watch the packets coming in, to explore models that aren't supported yet.
@@ -126,6 +127,16 @@ Notes:
 - Unlock the phone first. Android doesn't allow unlocking a PIN-protected phone this way.
 - *Camera feed* and the phone's camera app can't use the camera at the same time. Use *Mirror phone screen* while the camera app is open.
 - If your camera app uses a different shutter key, switch **Shutter** to *Camera key*.
+
+## Subject tracking
+
+1. Show the phone's camera in the app (Camera App or Camera Only).
+2. Click **Track** under the preview (or press **T**) and pick **Face**, **Person** or **Object**. For Object, drag a box around the subject on the preview.
+3. A yellow box follows the subject, and the gimbal turns to keep it centred. Press **Stop Tracking**, **T** or **Esc** to stop.
+
+Moving the joystick, keys or controller always takes over; tracking resumes when you let go. The video is decoded and analysed on the Mac (about 20 frames a second), so nothing leaves your computer.
+
+If the gimbal turns away from the subject, open **Settings › Motion › Subject Tracking** and reverse pan or tilt. If it pans when it should tilt, turn on **Swap pan and tilt**. **Follow speed** sets how quickly it catches up. The front lens in Camera Only view is reversed automatically.
 
 ## Command-line tool
 

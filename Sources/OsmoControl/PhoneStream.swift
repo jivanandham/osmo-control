@@ -5,6 +5,7 @@ import CoreMedia
 import Darwin
 import OsmoKit
 import SwiftUI
+import VideoToolbox
 
 /// Shows the phone's screen or camera inside the app: starts `scrcpy-server` on the
 /// phone through adb, reads its H.264 stream over a local socket and displays it with
@@ -32,6 +33,8 @@ final class PhoneStream: ObservableObject {
     @Published var source: Source = .cameraApp
     @Published private(set) var recordingSince: Date?
     @Published var backCamera = true
+    /// Receives decoded frames on a background thread (used by subject tracking).
+    var pixelSink: ((CVPixelBuffer) -> Void)?
 
     let displayLayer = AVSampleBufferDisplayLayer()
 
@@ -107,6 +110,7 @@ final class PhoneStream: ObservableObject {
                 }
             }
         }
+        session.pixelSink = pixelSink
         self.session = session
         session.start()
     }
@@ -210,6 +214,8 @@ final class StreamSession: @unchecked Sendable {
     }
 
     var onEvent: ((Event) -> Void)?
+    /// Set before start(): every frame is also decoded and handed here.
+    var pixelSink: ((CVPixelBuffer) -> Void)?
 
     private let adb: String
     private let scrcpy: String
@@ -311,6 +317,8 @@ final class StreamSession: @unchecked Sendable {
         // 4. Read and decode.
         let parser = ScrcpyStreamParser(format: Scrcpy.StreamFormat(version: version))
         var format: CMVideoFormatDescription?
+        var decoder: VTDecompressionSession?
+        defer { if let decoder { VTDecompressionSessionInvalidate(decoder) } }
         while !isStopped {
             guard let chunk = videoSocket.read(maxLength: 256 * 1024) else {
                 if !isStopped {
@@ -334,9 +342,17 @@ final class StreamSession: @unchecked Sendable {
                         if let f = Self.formatDescription(fromConfig: data) {
                             format = f
                             onEvent?(.config(f))
+                            if let old = decoder { VTDecompressionSessionInvalidate(old) }
+                            decoder = pixelSink == nil ? nil : Self.makeDecoder(f)
                         }
                     } else if let format, let sample = Self.sampleBuffer(data, pts: pts, isKeyFrame: isKeyFrame, format: format) {
                         onEvent?(.frame(sample, isKeyFrame: isKeyFrame))
+                        if let decoder, let sink = pixelSink {
+                            VTDecompressionSessionDecodeFrame(decoder, sampleBuffer: sample, flags: [], infoFlagsOut: nil) {
+                                status, _, image, _, _ in
+                                if status == noErr, let image { sink(image) }
+                            }
+                        }
                     }
                 case .deviceName:
                     break
@@ -346,6 +362,20 @@ final class StreamSession: @unchecked Sendable {
     }
 
     // MARK: H.264 → CoreMedia
+
+    /// Hardware H.264 decoder producing frames Vision can read.
+    static func makeDecoder(_ format: CMVideoFormatDescription) -> VTDecompressionSession? {
+        let attributes: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            kCVPixelBufferIOSurfacePropertiesKey: [CFString: Any](),
+        ]
+        var session: VTDecompressionSession?
+        let status = VTDecompressionSessionCreate(allocator: kCFAllocatorDefault, formatDescription: format,
+                                                  decoderSpecification: nil,
+                                                  imageBufferAttributes: attributes as CFDictionary,
+                                                  outputCallback: nil, decompressionSessionOut: &session)
+        return status == noErr ? session : nil
+    }
 
     static func formatDescription(fromConfig data: [UInt8]) -> CMVideoFormatDescription? {
         let units = H264.nalUnits(data)

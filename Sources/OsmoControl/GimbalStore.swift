@@ -309,13 +309,37 @@ final class GimbalStore: ObservableObject {
         output = (yaw * maxSpeed, pitch * maxSpeed * (invertPitch ? -1 : 1), roll * maxSpeed)
     }
 
+    // MARK: Subject tracking
+
+    private var trackingSpeed: (yaw: Double, pitch: Double) = (0, 0)
+    private var trackingUpdated = Date.distantPast
+
+    /// True while a hand is on the joystick, keys or controller; tracking yields to it.
+    var hasManualInput: Bool { output.yaw != 0 || output.pitch != 0 || output.roll != 0 }
+
+    /// Speeds in °/s from the subject tracker. They lapse after half a second without an update.
+    func setTracking(yaw: Double, pitch: Double) {
+        trackingSpeed = (yaw, pitch)
+        trackingUpdated = Date()
+    }
+
+    func clearTracking() {
+        trackingSpeed = (0, 0)
+        trackingUpdated = .distantPast
+    }
+
     private func tick() {
         guard isReady else { wasMoving = false; return }
-        let moving = output.yaw != 0 || output.pitch != 0 || output.roll != 0
+        var command = output
+        if !hasManualInput, Date().timeIntervalSince(trackingUpdated) < 0.5 {
+            command = (abs(trackingSpeed.yaw) < 0.3 ? 0 : trackingSpeed.yaw,
+                       abs(trackingSpeed.pitch) < 0.3 ? 0 : trackingSpeed.pitch, 0)
+        }
+        let moving = command.yaw != 0 || command.pitch != 0 || command.roll != 0
         if moving {
             if timedPanTask != nil { cancelTimedPan() }
             // Short duration acts as a dead-man switch if the app stops sending.
-            send(frame(yaw: output.yaw, pitch: output.pitch, roll: output.roll, duration: 0.3, mode: .speed),
+            send(frame(yaw: command.yaw, pitch: command.pitch, roll: command.roll, duration: 0.3, mode: .speed),
                  logIt: false)
         } else if wasMoving {
             send(GimbalProtocol.stop(sequence: bluetooth.nextSequence()), logIt: false)

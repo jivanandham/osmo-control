@@ -3,11 +3,12 @@ import AppKit
 import GameController
 
 /// Arrow keys / WASD pan and tilt, Q/E roll, Shift = precision (¼ speed),
-/// C = recenter, O = landscape/portrait, Esc = stop, P = phone shutter. Ignored while a text field has focus.
+/// T = track subject, C = recenter, O = landscape/portrait, Esc = stop, P = phone shutter. Ignored while a text field has focus.
 @MainActor
 final class KeyboardInput {
     private weak var store: GimbalStore?
     private weak var phone: PhoneController?
+    weak var tracker: SubjectTracker?
     private var monitor: Any?
     private var pressed = Set<UInt16>()
     private var precision = false
@@ -23,6 +24,7 @@ final class KeyboardInput {
         static let shutter: UInt16 = 35            // P
         static let orientation: UInt16 = 31        // O
         static let escape: UInt16 = 53
+        static let track: UInt16 = 17              // T
         static let movement = left.union(right).union(down).union(up).union([rollLeft, rollRight])
     }
 
@@ -55,12 +57,13 @@ final class KeyboardInput {
             if code == Key.recenter && !event.isARepeat { store.recenter(); return true }
             if code == Key.shutter && !event.isARepeat { phone?.shutter(); return true }
             if code == Key.orientation && !event.isARepeat { store.toggleOrientation(); return true }
-            if code == Key.escape { releaseAll(); store.stopMotion(); return true }
+            if code == Key.escape { releaseAll(); tracker?.stop(); store.stopMotion(); return true }
+            if code == Key.track && !event.isARepeat { tracker?.toggle(); return true }
             guard Key.movement.contains(code) else { return false }
             pressed.insert(code)
         case .keyUp:
             guard Key.movement.contains(code) || code == Key.recenter || code == Key.shutter
-                    || code == Key.orientation else { return false }
+                    || code == Key.orientation || code == Key.track else { return false }
             pressed.remove(code)
         default:
             return false

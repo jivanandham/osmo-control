@@ -261,6 +261,7 @@ struct PhoneFooter: View {
 /// Settings › Motion: time-lapse and precise moves.
 struct MotionSettings: View {
     @ObservedObject private var model = MotionModel.shared
+    @EnvironmentObject var tracker: SubjectTracker
     @StateObject private var move = MoveToModel()
     @EnvironmentObject var store: GimbalStore
     @EnvironmentObject var phone: PhoneController
@@ -337,6 +338,26 @@ struct MotionSettings: View {
                 }
             }
             .disabled(!store.isReady)
+
+            Section {
+                LabeledContent {
+                    HStack {
+                        Text("Gentle").font(.caption).foregroundStyle(.secondary)
+                        Slider(value: $tracker.responsiveness, in: 0.3...2.5)
+                        Text("Fast").font(.caption).foregroundStyle(.secondary)
+                    }
+                } label: {
+                    Text("Follow speed")
+                }
+                Toggle("Reverse pan", isOn: $tracker.reversePan)
+                Toggle("Reverse tilt", isOn: $tracker.reverseTilt)
+                Toggle("Swap pan and tilt", isOn: $tracker.swapAxes)
+            } header: {
+                Text("Subject Tracking")
+            } footer: {
+                Text("Start tracking with Track under the preview, or press T. If the gimbal turns away from the subject, reverse that direction. If it pans when it should tilt, swap them.")
+                    .footerText()
+            }
         }
         .formStyle(.grouped)
     }
@@ -370,6 +391,7 @@ struct PhonePreview: View {
                     PhoneVideoView(stream: stream)
                         .opacity(stream.state == .streaming ? 1 : 0)
                 }
+                if stream.state == .streaming { TrackingOverlay() }
                 if stream.state != .streaming { placeholder }
                 if let since = stream.recordingSince {
                     VStack {
@@ -416,6 +438,7 @@ struct PhonePreview: View {
                 Spacer()
 
                 if stream.state == .streaming {
+                    TrackButton()
                     if stream.recordingSince == nil {
                         Button { stream.startRecording() } label: { Label("Record", systemImage: "record.circle") }
                             .help("Record this view to Movies › Osmo Control")
@@ -987,6 +1010,7 @@ struct GeneralSettings: View {
                 LabeledContent("Fine movement", value: "Hold Shift")
                 LabeledContent("Recenter", value: "C")
                 LabeledContent("Landscape / Portrait", value: "O")
+                LabeledContent("Track subject", value: "T")
                 LabeledContent("Stop", value: "Esc")
                 LabeledContent("Phone shutter", value: "P")
             }

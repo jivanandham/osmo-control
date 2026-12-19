@@ -23,6 +23,7 @@ struct OsmoControlApp: App {
     @StateObject private var gamepad: GamepadInput
     @StateObject private var phone: PhoneController
     @StateObject private var phoneStream: PhoneStream
+    @StateObject private var tracker: SubjectTracker
     private let keyboard: KeyboardInput
 
     init() {
@@ -34,7 +35,10 @@ struct OsmoControlApp: App {
         let phoneStream = PhoneStream()
         phoneStream.attach(phone)
         _phoneStream = StateObject(wrappedValue: phoneStream)
+        let tracker = SubjectTracker(store: store, stream: phoneStream)
+        _tracker = StateObject(wrappedValue: tracker)
         keyboard = KeyboardInput(store: store, phone: phone)
+        keyboard.tracker = tracker
     }
 
     var body: some Scene {
@@ -44,6 +48,7 @@ struct OsmoControlApp: App {
                 .environmentObject(gamepad)
                 .environmentObject(phone)
                 .environmentObject(phoneStream)
+                .environmentObject(tracker)
         }
         .commands {
             CommandMenu("Gimbal") {
@@ -58,6 +63,15 @@ struct OsmoControlApp: App {
                 Button("Stop Motion") { store.stopMotion() }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!store.isReady)
+                Divider()
+                if tracker.isOn {
+                    Button("Stop Tracking") { tracker.stop() }
+                } else {
+                    ForEach(SubjectTracker.Mode.allCases) { mode in
+                        Button("Track \(mode.title)") { tracker.start(mode) }
+                            .disabled(!store.isReady || !phoneStream.isActive)
+                    }
+                }
                 Divider()
                 Button(store.isScanning ? "Stop Scanning" : "Scan for Gimbals") {
                     store.isScanning ? store.stopScan() : store.startScan()
@@ -88,6 +102,7 @@ struct OsmoControlApp: App {
 
         Settings {
             SettingsView()
+                .environmentObject(tracker)
                 .environmentObject(store)
                 .environmentObject(phone)
                 .environmentObject(gamepad)
