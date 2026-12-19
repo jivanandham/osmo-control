@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import AVFoundation
+import CoreImage
 import CoreMedia
 import Darwin
 import OsmoKit
@@ -33,13 +34,17 @@ final class PhoneStream: ObservableObject {
     @Published var source: Source = .cameraApp
     @Published private(set) var recordingSince: Date?
     @Published var backCamera = true
-    /// Receives decoded frames on a background thread (used by subject tracking).
-    var pixelSink: ((CVPixelBuffer) -> Void)?
+    /// Decoded frames go here on a background thread, for Center Stage and framed recording.
+    let frameTap = FrameTap()
+    /// The part of the picture shown (and recorded), normalised with the origin at the top left.
+    private(set) var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
+    weak var videoView: PhoneVideoView.VideoNSView?
 
     let displayLayer = AVSampleBufferDisplayLayer()
 
     private var session: StreamSession?
     private var recorder: StreamRecorder?
+    private var framedRecorder: FramedRecorder?
     private var formatDescription: CMVideoFormatDescription?
 
     init() {
@@ -110,7 +115,8 @@ final class PhoneStream: ObservableObject {
                 }
             }
         }
-        session.pixelSink = pixelSink
+        let tap = frameTap
+        session.pixelSink = { tap.deliver($0, $1) }
         self.session = session
         session.start()
     }
@@ -133,25 +139,50 @@ final class PhoneStream: ObservableObject {
                                    width: Int(videoSize.width), height: Int(videoSize.height)))
     }
 
+    // MARK: Framing
+
+    /// Shows only `rect` of the picture (Center Stage). Recordings made with `framed` follow it too.
+    func setCrop(_ rect: CGRect) {
+        crop = rect
+        frameTap.crop = rect
+        videoView?.applyCrop(rect)
+    }
+
     // MARK: Recording
 
-    func startRecording() {
-        guard state == .streaming, recorder == nil else { return }
+    /// `framed` records what the preview shows (re-encoded, for Center Stage); otherwise the
+    /// phone's stream is saved as it arrives.
+    func startRecording(framed: Bool = false) {
+        guard state == .streaming, recorder == nil, framedRecorder == nil else { return }
         let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Osmo Control", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        recorder = StreamRecorder(url: folder.appendingPathComponent("Osmo-\(stamp).mp4"))
+        let url = folder.appendingPathComponent("Osmo-\(stamp).mp4")
+        if framed {
+            let framedRecorder = FramedRecorder(url: url)
+            self.framedRecorder = framedRecorder
+            frameTap.recorder = framedRecorder
+        } else {
+            recorder = StreamRecorder(url: url)
+        }
         recordingSince = Date()
     }
 
     func stopRecording() {
-        guard let recorder else { return }
-        self.recorder = nil
-        recordingSince = nil
-        recorder.finish { url in
+        let reveal: (URL?) -> Void = { url in
             if let url { DispatchQueue.main.async { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
         }
+        if let recorder {
+            self.recorder = nil
+            recorder.finish(reveal)
+        }
+        if let framedRecorder {
+            self.framedRecorder = nil
+            frameTap.recorder = nil
+            framedRecorder.finish(reveal)
+        }
+        recordingSince = nil
     }
 
     // MARK: Stream events
@@ -169,7 +200,7 @@ final class PhoneStream: ObservableObject {
         case let .videoSize(size):
             videoSize = size
         case let .config(description):
-            if recorder != nil, let old = formatDescription,
+            if recorder != nil || framedRecorder != nil, let old = formatDescription,
                CMVideoFormatDescriptionGetDimensions(old).width != CMVideoFormatDescriptionGetDimensions(description).width {
                 stopRecording() // the picture rotated: one file per orientation
             }
@@ -214,8 +245,8 @@ final class StreamSession: @unchecked Sendable {
     }
 
     var onEvent: ((Event) -> Void)?
-    /// Set before start(): every frame is also decoded and handed here.
-    var pixelSink: ((CVPixelBuffer) -> Void)?
+    /// Set before start(): every frame is also decoded and handed here with its time.
+    var pixelSink: ((CVPixelBuffer, CMTime) -> Void)?
 
     private let adb: String
     private let scrcpy: String
@@ -349,8 +380,8 @@ final class StreamSession: @unchecked Sendable {
                         onEvent?(.frame(sample, isKeyFrame: isKeyFrame))
                         if let decoder, let sink = pixelSink {
                             VTDecompressionSessionDecodeFrame(decoder, sampleBuffer: sample, flags: [], infoFlagsOut: nil) {
-                                status, _, image, _, _ in
-                                if status == noErr, let image { sink(image) }
+                                status, _, image, time, _ in
+                                if status == noErr, let image { sink(image, time) }
                             }
                         }
                     }
@@ -579,6 +610,117 @@ final class StreamRecorder {
     }
 }
 
+/// Hands decoded frames to Center Stage and to a framed recording. Thread-safe.
+final class FrameTap: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _analyzer: ((CVPixelBuffer) -> Void)?
+    private var _recorder: FramedRecorder?
+    private var _crop = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+    var analyzer: ((CVPixelBuffer) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return _analyzer }
+        set { lock.lock(); _analyzer = newValue; lock.unlock() }
+    }
+    var recorder: FramedRecorder? {
+        get { lock.lock(); defer { lock.unlock() }; return _recorder }
+        set { lock.lock(); _recorder = newValue; lock.unlock() }
+    }
+    var crop: CGRect {
+        get { lock.lock(); defer { lock.unlock() }; return _crop }
+        set { lock.lock(); _crop = newValue; lock.unlock() }
+    }
+
+    /// Called on the stream thread for every decoded frame.
+    func deliver(_ buffer: CVPixelBuffer, _ time: CMTime) {
+        lock.lock()
+        let (analyzer, recorder, crop) = (_analyzer, _recorder, _crop)
+        lock.unlock()
+        analyzer?(buffer)
+        recorder?.append(buffer, crop: crop, time: time)
+    }
+}
+
+/// Records the framed picture: crops and scales each decoded frame back to full size and
+/// encodes it to H.264. Used while Center Stage is on. Thread-safe.
+final class FramedRecorder: @unchecked Sendable {
+    private let url: URL
+    private let lock = NSLock()
+    private let context = CIContext()
+    private var writer: AVAssetWriter?
+    private var input: AVAssetWriterInput?
+    private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
+    private var size: (width: Int, height: Int)?
+    private var failed = false
+    private var finished = false
+
+    init(url: URL) { self.url = url }
+
+    func append(_ buffer: CVPixelBuffer, crop: CGRect, time: CMTime) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !failed, !finished, time.isValid else { return }
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        if writer == nil {
+            let outWidth = width & ~1, outHeight = height & ~1
+            do {
+                let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+                let settings: [String: Any] = [
+                    AVVideoCodecKey: AVVideoCodecType.h264,
+                    AVVideoWidthKey: outWidth,
+                    AVVideoHeightKey: outHeight,
+                    AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 10_000_000],
+                ]
+                let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+                input.expectsMediaDataInRealTime = true
+                let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferWidthKey as String: outWidth,
+                    kCVPixelBufferHeightKey as String: outHeight,
+                ])
+                guard writer.canAdd(input) else { failed = true; return }
+                writer.add(input)
+                guard writer.startWriting() else { failed = true; return }
+                writer.startSession(atSourceTime: time)
+                self.writer = writer
+                self.input = input
+                self.adaptor = adaptor
+                self.size = (width, height)
+            } catch {
+                failed = true
+                return
+            }
+        }
+        // The picture changed shape (the phone rotated): skip until the recording is restarted.
+        guard let size, size.width == width, size.height == height,
+              let input, input.isReadyForMoreMediaData, let adaptor, let pool = adaptor.pixelBufferPool else { return }
+        var output: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &output) == kCVReturnSuccess,
+              let output else { return }
+
+        let w = CGFloat(width), h = CGFloat(height)
+        // Core Image's origin is the bottom left; the crop's is the top left.
+        let region = CGRect(x: crop.minX * w, y: (1 - crop.maxY) * h, width: crop.width * w, height: crop.height * h)
+        let outW = CGFloat(CVPixelBufferGetWidth(output)), outH = CGFloat(CVPixelBufferGetHeight(output))
+        let framed = CIImage(cvPixelBuffer: buffer)
+            .cropped(to: region)
+            .transformed(by: CGAffineTransform(translationX: -region.minX, y: -region.minY))
+            .transformed(by: CGAffineTransform(scaleX: outW / region.width, y: outH / region.height))
+        context.render(framed, to: output)
+        adaptor.append(output, withPresentationTime: time)
+    }
+
+    func finish(_ completion: @escaping (URL?) -> Void) {
+        lock.lock()
+        finished = true
+        let (writer, input) = (self.writer, self.input)
+        lock.unlock()
+        guard let writer, let input else { return completion(nil) }
+        input.markAsFinished()
+        let url = self.url
+        writer.finishWriting { completion(writer.status == .completed ? url : nil) }
+    }
+}
+
 // MARK: - View
 
 /// Hosts the stream's display layer and turns clicks and drags into phone touches.
@@ -589,37 +731,75 @@ struct PhoneVideoView: NSViewRepresentable {
         let view = VideoNSView()
         view.stream = stream
         view.attach(stream.displayLayer)
+        stream.videoView = view
+        view.applyCrop(stream.crop)
         return view
     }
 
     func updateNSView(_ view: VideoNSView, context: Context) {
         view.stream = stream
         view.attach(stream.displayLayer)
+        stream.videoView = view
+        view.needsLayout = true
         view.window?.invalidateCursorRects(for: view)
     }
 
     final class VideoNSView: NSView {
         weak var stream: PhoneStream?
+        /// Clips the zoomed picture to where it would sit unzoomed.
+        private let container = CALayer()
+        private weak var videoLayer: CALayer?
+        private var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
 
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
             layer?.backgroundColor = NSColor.black.cgColor
+            container.masksToBounds = true
+            layer?.addSublayer(container)
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
         func attach(_ videoLayer: CALayer) {
-            guard videoLayer.superlayer !== layer else { return }
+            guard videoLayer.superlayer !== container else { return }
             videoLayer.removeFromSuperlayer()
-            videoLayer.frame = bounds
-            videoLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-            layer?.addSublayer(videoLayer)
+            container.addSublayer(videoLayer)
+            self.videoLayer = videoLayer
+            updateFrames()
+        }
+
+        func applyCrop(_ crop: CGRect) {
+            self.crop = crop
+            updateFrames()
         }
 
         override func layout() {
             super.layout()
-            layer?.sublayers?.forEach { $0.frame = bounds }
+            updateFrames()
+        }
+
+        /// Where the whole picture sits in the view (aspect fit).
+        private var pictureRect: CGRect {
+            let video = stream?.videoSize ?? .zero
+            guard video.width > 0, video.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
+            let scale = min(bounds.width / video.width, bounds.height / video.height)
+            let shown = CGSize(width: video.width * scale, height: video.height * scale)
+            return CGRect(x: (bounds.width - shown.width) / 2, y: (bounds.height - shown.height) / 2,
+                          width: shown.width, height: shown.height)
+        }
+
+        private func updateFrames() {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let fit = pictureRect
+            container.frame = fit
+            // Enlarge the picture so the crop fills the container. Layers here have their origin at
+            // the bottom left, the crop at the top left.
+            let full = CGSize(width: fit.width / max(crop.width, 0.01), height: fit.height / max(crop.height, 0.01))
+            videoLayer?.frame = CGRect(x: -crop.minX * full.width, y: -(1 - crop.maxY) * full.height,
+                                       width: full.width, height: full.height)
+            CATransaction.commit()
         }
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -632,19 +812,19 @@ struct PhoneVideoView: NSViewRepresentable {
         override func mouseDragged(with event: NSEvent) { send(.move, event) }
         override func mouseUp(with event: NSEvent) { send(.up, event) }
 
-        /// Maps a point in the view to video pixels, accounting for the aspect-fit letterbox.
+        /// Maps a point in the view to video pixels, through the letterbox and any crop.
         private func send(_ action: Scrcpy.TouchAction, _ event: NSEvent) {
             guard let stream, stream.acceptsTouches else { return }
             let video = stream.videoSize
-            guard video.width > 0, video.height > 0, bounds.width > 0, bounds.height > 0 else { return }
-            let scale = min(bounds.width / video.width, bounds.height / video.height)
-            let shown = CGSize(width: video.width * scale, height: video.height * scale)
-            let origin = CGPoint(x: (bounds.width - shown.width) / 2, y: (bounds.height - shown.height) / 2)
+            let fit = pictureRect
+            guard video.width > 0, video.height > 0, fit.width > 0, fit.height > 0 else { return }
             let p = convert(event.locationInWindow, from: nil)
-            let x = (p.x - origin.x) / scale
-            let y = (bounds.height - p.y - origin.y) / scale // AppKit's y axis points up
-            guard action != .down || (0...video.width).contains(x) && (0...video.height).contains(y) else { return }
-            stream.touch(action, at: CGPoint(x: min(max(0, x), video.width - 1), y: min(max(0, y), video.height - 1)))
+            let nx = (p.x - fit.minX) / fit.width
+            let ny = (fit.maxY - p.y) / fit.height // AppKit's y axis points up
+            guard action != .down || ((0...1).contains(nx) && (0...1).contains(ny)) else { return }
+            let x = (crop.minX + min(max(0, nx), 1) * crop.width) * video.width
+            let y = (crop.minY + min(max(0, ny), 1) * crop.height) * video.height
+            stream.touch(action, at: CGPoint(x: min(x, video.width - 1), y: min(y, video.height - 1)))
         }
     }
 }

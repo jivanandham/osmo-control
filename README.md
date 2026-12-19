@@ -5,7 +5,7 @@ A native macOS app (and command-line tool) that controls a **DJI Osmo Mobile** g
 - **Live control:** an on-screen joystick, the keyboard (arrows/WASD), or any game controller (Xbox, PlayStation or MFi).
 - **Move to angle** (Settings › Motion): absolute or relative yaw, pitch and roll, with a set move time.
 - **Time-lapse** (Settings › Motion): slow, steady pans over many minutes, optionally with a phone photo every few seconds. A running time-lapse shows under the preview with a Stop button.
-- **Subject tracking:** keeps a face, a person or an object you box in the middle of the picture, using Apple's Vision framework on the phone's live view. It's like ActiveTrack, but it runs on the Mac.
+- **Center Stage:** automatic framing of the people in the phone's live view, like Center Stage on a Mac or iPad, using Apple's Vision framework on the Mac.
 - **Battery** readout, and attitude when the gimbal reports it.
 - **Phone camera over USB:** control the phone on the gimbal (tested target: Pixel 6a): open photo/video mode, take a photo or start/stop recording, see a live view on the Mac, copy new photos to the Mac, and take photos automatically during a timed pan.
 - **Protocol console:** send raw DUML commands and watch the packets coming in, to explore models that aren't supported yet.
@@ -124,15 +124,14 @@ Notes:
 - *Camera feed* and the phone's camera app can't use the camera at the same time. Use *Mirror phone screen* while the camera app is open.
 - If your camera app uses a different shutter key, switch **Shutter** to *Camera key*.
 
-## Subject tracking
+## Center Stage
+
+Like Center Stage on a Mac or iPad: the app finds the people in the phone's picture and smoothly crops and zooms the preview to keep everyone framed.
 
 1. Show the phone's camera in the app (Camera App or Camera Only).
-2. Click **Track** under the preview (or press **T**) and pick **Face**, **Person** or **Object**. For Object, drag a box around the subject on the preview.
-3. A yellow box follows the subject, and the gimbal turns to keep it centred. Press **Stop Tracking**, **T** or **Esc** to stop.
+2. Click **Center Stage** under the preview, or press **T**.
 
-Moving the joystick, keys or controller always takes over; tracking resumes when you let go. The video is decoded and analysed on the Mac (about 20 frames a second), so nothing leaves your computer.
-
-The first time you track, the gimbal nudges a few degrees left, right, up and down ("Learning directions") and watches where the subject moves. That way it works with the front or back lens, a mirrored selfie preview or a sideways picture, without settings. Hold still for those few seconds. To measure again (for example after turning the phone in the clamp), use **Settings › Motion › Learn Again** or the Track menu. **Follow speed** sets how quickly it catches up.
+It frames everyone in view together and leaves room above their heads. It glides gently, ignores small movements, and zooms back out a few seconds after people leave. When nobody faces the camera, it follows upper bodies instead. Choose **Close**, **Medium** or **Wide** framing in **Settings › Phone**. A recording made with **Record** under the preview while Center Stage is on is framed the same way. The gimbal doesn't move: the framing is digital, done on the Mac, and nothing leaves your computer.
 
 ## Command-line tool
 

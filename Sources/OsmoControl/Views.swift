@@ -244,7 +244,6 @@ struct PhoneFooter: View {
 /// Settings › Motion: time-lapse and precise moves.
 struct MotionSettings: View {
     @ObservedObject private var model = MotionModel.shared
-    @EnvironmentObject var tracker: SubjectTracker
     @StateObject private var move = MoveToModel()
     @EnvironmentObject var store: GimbalStore
     @EnvironmentObject var phone: PhoneController
@@ -321,26 +320,6 @@ struct MotionSettings: View {
                 }
             }
             .disabled(!store.isReady)
-
-            Section {
-                LabeledContent {
-                    HStack {
-                        Text("Gentle").font(.caption).foregroundStyle(.secondary)
-                        Slider(value: $tracker.responsiveness, in: 0.3...2.5)
-                        Text("Fast").font(.caption).foregroundStyle(.secondary)
-                    }
-                } label: {
-                    Text("Follow speed")
-                }
-                LabeledContent("Directions") {
-                    Button("Learn Again") { tracker.recalibrate() }
-                }
-            } header: {
-                Text("Subject Tracking")
-            } footer: {
-                Text("Start tracking with Track under the preview, or press T. The first time, the gimbal nudges a few degrees left, right, up and down to learn which way the picture moves; hold still while it does. Learn Again repeats this, for example after turning the phone in the clamp.")
-                    .footerText()
-            }
         }
         .formStyle(.grouped)
     }
@@ -363,6 +342,7 @@ struct MotionSettings: View {
 struct PhonePreview: View {
     @EnvironmentObject var phone: PhoneController
     @EnvironmentObject var stream: PhoneStream
+    @EnvironmentObject var centerStage: CenterStage
 
     var body: some View {
         VStack(spacing: 10) {
@@ -374,7 +354,7 @@ struct PhonePreview: View {
                     PhoneVideoView(stream: stream)
                         .opacity(stream.state == .streaming ? 1 : 0)
                 }
-                if stream.state == .streaming { TrackingOverlay() }
+                if stream.state == .streaming { CenterStageBadge() }
                 if stream.state != .streaming { placeholder }
                 if let since = stream.recordingSince {
                     VStack {
@@ -421,9 +401,9 @@ struct PhonePreview: View {
                 Spacer()
 
                 if stream.state == .streaming {
-                    TrackButton()
+                    CenterStageButton()
                     if stream.recordingSince == nil {
-                        Button { stream.startRecording() } label: { Label("Record", systemImage: "record.circle") }
+                        Button { stream.startRecording(framed: centerStage.isOn) } label: { Label("Record", systemImage: "record.circle") }
                             .help("Record this view to Movies › Osmo Control")
                     } else {
                         Button { stream.stopRecording() } label: { Label("Stop Recording", systemImage: "stop.circle") }
@@ -970,7 +950,7 @@ struct GeneralSettings: View {
                 LabeledContent("Roll", value: "Q  E")
                 LabeledContent("Fine movement", value: "Hold Shift")
                 LabeledContent("Recenter", value: "C")
-                LabeledContent("Track subject", value: "T")
+                LabeledContent("Center Stage", value: "T")
                 LabeledContent("Stop", value: "Esc")
                 LabeledContent("Phone shutter", value: "P")
             }
@@ -986,6 +966,7 @@ final class PhoneSettingsModel: ObservableObject {
 struct PhoneSettings: View {
     @StateObject private var model = PhoneSettingsModel()
     @EnvironmentObject var phone: PhoneController
+    @EnvironmentObject var centerStage: CenterStage
 
     static let installCommand = "brew install android-platform-tools scrcpy"
 
@@ -1036,6 +1017,18 @@ struct PhoneSettings: View {
                 Toggle("Keep phone screen on while plugged in", isOn: Binding(get: { model.keepAwake },
                                                                             set: { model.keepAwake = $0; phone.keepAwake($0) }))
                     .disabled(phone.readyDevice == nil)
+            }
+
+            Section {
+                Picker("Framing", selection: $centerStage.framing) {
+                    ForEach(CenterStage.Framing.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+            } header: {
+                Text("Center Stage")
+            } footer: {
+                Text("Center Stage crops and zooms the preview to keep everyone in view, gliding gently as people move. Turn it on under the preview or press T. Recordings made on the Mac while it's on are framed the same way.")
+                    .footerText()
             }
         }
         .formStyle(.grouped)

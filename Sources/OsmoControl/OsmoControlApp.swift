@@ -23,7 +23,7 @@ struct OsmoControlApp: App {
     @StateObject private var gamepad: GamepadInput
     @StateObject private var phone: PhoneController
     @StateObject private var phoneStream: PhoneStream
-    @StateObject private var tracker: SubjectTracker
+    @StateObject private var centerStage: CenterStage
     private let keyboard: KeyboardInput
 
     init() {
@@ -35,10 +35,10 @@ struct OsmoControlApp: App {
         let phoneStream = PhoneStream()
         phoneStream.attach(phone)
         _phoneStream = StateObject(wrappedValue: phoneStream)
-        let tracker = SubjectTracker(store: store, stream: phoneStream)
-        _tracker = StateObject(wrappedValue: tracker)
+        let centerStage = CenterStage(stream: phoneStream)
+        _centerStage = StateObject(wrappedValue: centerStage)
         keyboard = KeyboardInput(store: store, phone: phone)
-        keyboard.tracker = tracker
+        keyboard.centerStage = centerStage
     }
 
     var body: some Scene {
@@ -48,7 +48,7 @@ struct OsmoControlApp: App {
                 .environmentObject(gamepad)
                 .environmentObject(phone)
                 .environmentObject(phoneStream)
-                .environmentObject(tracker)
+                .environmentObject(centerStage)
         }
         .commands {
             CommandMenu("Gimbal") {
@@ -58,15 +58,6 @@ struct OsmoControlApp: App {
                 Button("Stop Motion") { store.stopMotion() }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!store.isReady)
-                Divider()
-                if tracker.isOn {
-                    Button("Stop Tracking") { tracker.stop() }
-                } else {
-                    ForEach(SubjectTracker.Mode.allCases) { mode in
-                        Button("Track \(mode.title)") { tracker.start(mode) }
-                            .disabled(!store.isReady || !phoneStream.isActive)
-                    }
-                }
                 Divider()
                 Button(store.isScanning ? "Stop Scanning" : "Scan for Gimbals") {
                     store.isScanning ? store.stopScan() : store.startScan()
@@ -81,6 +72,7 @@ struct OsmoControlApp: App {
                 Button("Open Camera in Photo Mode") { phone.openCamera(video: false) }
                 Button("Open Camera in Video Mode") { phone.openCamera(video: true) }
                 Divider()
+                Button(centerStage.isOn ? "Turn Off Center Stage" : "Turn On Center Stage") { centerStage.toggle() }
                 Button("Mirror Phone Screen") { phone.startLiveView(.mirror) }
                 Button("Show Camera Feed") { phone.startLiveView(.camera(back: true, record: false)) }
                 Button("Stop Live View") { phone.stopLiveView() }
@@ -97,7 +89,7 @@ struct OsmoControlApp: App {
 
         Settings {
             SettingsView()
-                .environmentObject(tracker)
+                .environmentObject(centerStage)
                 .environmentObject(store)
                 .environmentObject(phone)
                 .environmentObject(gamepad)
