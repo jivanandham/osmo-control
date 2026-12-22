@@ -808,8 +808,8 @@ final class FramedRecorder: @unchecked Sendable {
         guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &output) == kCVReturnSuccess,
               let output else { return }
 
-        let size = CGSize(width: CVPixelBufferGetWidth(output), height: CVPixelBufferGetHeight(output))
-        context.render(Self.framed(CIImage(cvPixelBuffer: buffer), crop: crop, size: size), to: output)
+        let outSize = CGSize(width: CVPixelBufferGetWidth(output), height: CVPixelBufferGetHeight(output))
+        context.render(Self.framed(CIImage(cvPixelBuffer: buffer), crop: crop, size: outSize), to: output)
         adaptor.append(output, withPresentationTime: time)
     }
 
