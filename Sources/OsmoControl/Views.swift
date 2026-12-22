@@ -357,50 +357,6 @@ struct AngleSlider: View {
     }
 }
 
-/// Circular secondary action, like the controls around the Camera app's shutter.
-struct RoundAction: View {
-    let title: String
-    let icon: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 17, weight: .medium))
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(.quaternary))
-                Text(title).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// Camera-style shutter: white ring around a red disc.
-struct ShutterButton: View {
-    var title = "Shutter"
-    var showsTitle = true
-    let action: () -> Void
-    @Environment(\.isEnabled) private var isEnabled
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                ZStack {
-                    Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 3)
-                    Circle().fill(Color.red).padding(6)
-                }
-                .frame(width: 60, height: 60)
-                .opacity(isEnabled ? 1 : 0.35)
-                if showsTitle { Text(title).font(.caption).foregroundStyle(.secondary) }
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Shutter")
-    }
-}
-
 final class JoystickModel: ObservableObject {
     @Published var knob: CGSize = .zero
 }
@@ -417,19 +373,17 @@ struct JoystickPad: View {
             let knobRadius = radius * 0.26
             ZStack {
                 Circle()
-                    .fill(Color(nsColor: .controlBackgroundColor))
-                    .overlay(Circle().strokeBorder(.separator))
-                    .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+                    .fill(.ultraThinMaterial)
+                    .overlay(Circle().strokeBorder(.white.opacity(0.12)))
                 ForEach(0..<4) { i in
                     Image(systemName: "chevron.up")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .offset(y: -radius + 18)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .offset(y: -radius + 14)
                         .rotationEffect(.degrees(Double(i) * 90))
                 }
                 Circle()
-                    .fill(isEnabled ? Color.accentColor : Color.secondary)
-                    .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1))
+                    .fill(Color.white.opacity(isEnabled ? 0.92 : 0.4))
                     .frame(width: knobRadius * 2, height: knobRadius * 2)
                     .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
                     .offset(model.knob)
@@ -453,6 +407,7 @@ struct JoystickPad: View {
             )
         }
         .aspectRatio(1, contentMode: .fit)
+        .onDisappear { vector = .zero } // never leave the gimbal moving
         .accessibilityLabel("Pan and tilt joystick")
     }
 }

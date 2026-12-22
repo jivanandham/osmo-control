@@ -13,15 +13,17 @@ final class HUDModel: ObservableObject {
     var autoHide = false { didSet { poke() } }
     /// True while the pointer is over the controls themselves.
     var pinned = false { didSet { poke() } }
+    /// True while the gimbal stick is held.
+    var held = false { didSet { poke() } }
     private var hideTask: Task<Void, Never>?
 
     func poke() {
         if !visible { withAnimation(.easeOut(duration: 0.2)) { visible = true } }
         hideTask?.cancel()
-        guard autoHide, !pinned, !DemoMode.isOn else { return }
+        guard autoHide, !pinned, !held, !DemoMode.isOn else { return }
         hideTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard let self, !Task.isCancelled, self.autoHide, !self.pinned else { return }
+            guard let self, !Task.isCancelled, self.autoHide, !self.pinned, !self.held else { return }
             withAnimation(.easeInOut(duration: 0.6)) { self.visible = false }
         }
     }
@@ -31,13 +33,18 @@ final class HUDModel: ObservableObject {
 @MainActor
 final class ToastModel: ObservableObject {
     @Published private(set) var text: String?
+    /// The file the message is about, offered with a Show button.
+    @Published private(set) var file: URL?
     private var hideTask: Task<Void, Never>?
 
-    func show(_ message: String) {
-        withAnimation(.easeOut(duration: 0.2)) { text = message }
+    func show(_ message: String, file: URL? = nil) {
+        withAnimation(.easeOut(duration: 0.2)) {
+            text = message
+            self.file = file
+        }
         hideTask?.cancel()
         hideTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: file == nil ? 3_000_000_000 : 5_000_000_000)
             guard let self, !Task.isCancelled else { return }
             withAnimation(.easeIn(duration: 0.4)) { self.text = nil }
         }
@@ -63,7 +70,6 @@ final class PopoverModel: ObservableObject {
 
 /// The video fills the window; the few controls float over it and step aside when not needed.
 struct ContentView: View {
-    @EnvironmentObject var store: GimbalStore
     @EnvironmentObject var phone: PhoneController
     @EnvironmentObject var stream: PhoneStream
     @StateObject private var hud = HUDModel()
@@ -81,7 +87,7 @@ struct ContentView: View {
                 Spacer(minLength: 0)
                 ZStack(alignment: .bottom) {
                     HStack(alignment: .bottom) {
-                        GimbalDock()
+                        GimbalDock(hud: hud)
                         Spacer(minLength: 0)
                     }
                     ControlBar()
@@ -91,16 +97,18 @@ struct ContentView: View {
                 .allowsHitTesting(hud.visible)
             }
             .padding(16)
-            .environment(\.colorScheme, .dark)
         }
         .onContinuousHover { _ in hud.poke() }
         .onReceive(stream.$state) { hud.autoHide = ($0 == .streaming) }
         .onReceive(phone.$lastMessage.dropFirst()) { message in
-            if let message { toast.show(message) }
+            guard let message else { return }
+            toast.show(message, file: message.hasSuffix(" saved") ? stream.lastSaved : nil)
         }
         .onReceive(stream.$flashes.dropFirst()) { _ in flash.fire() }
         .frame(minWidth: 760, minHeight: 480)
         .navigationTitle("Osmo Control")
+        .toolbarBackground(Color.black, for: .windowToolbar)
+        .preferredColorScheme(.dark) // the picture is the only bright thing in the window
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 PhoneBadge()
@@ -238,13 +246,22 @@ struct TopStatus: View {
                 CenterStageBadge()
             }
             if let text = toast.text {
-                Text(text)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 420)
-                    .pill()
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .allowsHitTesting(false)
+                HStack(spacing: 10) {
+                    Text(text)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                    if let file = toast.file {
+                        Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.yellow)
+                            .help("Show in Finder")
+                    }
+                }
+                .frame(maxWidth: 420)
+                .fixedSize(horizontal: false, vertical: true)
+                .pill()
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .allowsHitTesting(toast.file != nil)
             }
         }
     }
@@ -277,19 +294,19 @@ struct ControlBar: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 130)
+            .frame(width: 120)
             .help(stream.capturesOnMac ? "Photos and videos are saved on the Mac" : "The phone's Camera app saves photos and videos")
 
             CaptureButton(video: phone.videoMode, recording: stream.recordingSince != nil) { phone.shutter() }
                 .disabled(phone.readyDevice == nil)
                 .help(shutterHelp)
 
-            HStack(spacing: 12) {
+            HStack(spacing: 20) {
                 IconToggle(icon: "person.crop.rectangle", isOn: centerStage.isOn) { centerStage.toggle() }
                     .help(centerStage.isOn ? "Turn off Center Stage (T)" : "Center Stage: keep people framed (T)")
                 MoreMenu()
             }
-            .frame(width: 130, alignment: .leading)
+            .frame(width: 120)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
@@ -352,7 +369,7 @@ struct IconToggle: View {
             Image(systemName: icon)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(isOn ? Color.black : Color.white)
-                .frame(width: 34, height: 34)
+                .frame(width: 38, height: 38)
                 .background(Circle().fill(isOn ? Color.yellow : Color.white.opacity(0.14)))
                 .animation(.easeInOut(duration: 0.2), value: isOn)
         }
@@ -411,21 +428,29 @@ struct MoreMenu: View {
                 }
             }
             .disabled(phone.readyDevice == nil || phone.isBusy)
-            Button("Show Saved Photos") {
-                try? FileManager.default.createDirectory(at: phone.mediaFolder, withIntermediateDirectories: true)
-                NSWorkspace.shared.open(phone.mediaFolder)
+            Button("Show Saved Photos") { show(phone.mediaFolder) }
+            Button("Show Saved Videos") {
+                show(FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("Osmo Control", isDirectory: true))
             }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
+                .frame(width: 38, height: 38)
                 .background(Circle().fill(Color.white.opacity(0.14)))
+                .contentShape(Circle())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(PressableStyle())
         .menuIndicator(.hidden)
         .fixedSize()
         .help("More")
+    }
+
+    private func show(_ folder: URL) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(folder)
     }
 }
 
@@ -434,24 +459,23 @@ struct MoreMenu: View {
 /// A small stick in the corner when the gimbal is connected, otherwise a button to connect it.
 struct GimbalDock: View {
     @EnvironmentObject var store: GimbalStore
+    @ObservedObject var hud: HUDModel
     @StateObject private var connect = PopoverModel()
 
     var body: some View {
         if store.isReady {
-            VStack(spacing: 10) {
+            HStack(spacing: 10) {
                 JoystickPad(vector: $store.padVector)
-                    .frame(width: 112, height: 112)
-                HStack(spacing: 10) {
+                    .frame(width: 104, height: 104)
+                VStack(spacing: 10) {
                     SmallRoundButton(icon: "scope") { store.recenter() }
                         .help("Recenter (C)")
                     SmallRoundButton(icon: "stop.fill") { store.stopMotion() }
                         .help("Stop (Esc)")
                 }
             }
-            .padding(12)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.08)))
-            .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
+            // Keep the controls while the stick is held, even if the pointer strays off it.
+            .onChange(of: store.padVector != .zero) { hud.held = $0 }
             .transition(.scale(scale: 0.9).combined(with: .opacity))
         } else {
             Button {
@@ -490,7 +514,8 @@ struct SmallRoundButton: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(Color.white.opacity(0.14)))
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.12)))
         }
         .buttonStyle(PressableStyle())
     }

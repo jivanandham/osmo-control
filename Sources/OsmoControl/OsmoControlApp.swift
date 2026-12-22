@@ -51,6 +51,7 @@ struct OsmoControlApp: App {
                 .environmentObject(centerStage)
         }
         .commands {
+            CommandGroup(replacing: .newItem) {} // one window: there is only one picture
             CommandMenu("Gimbal") {
                 Button("Recenter") { store.recenter() }
                     .keyboardShortcut("r", modifiers: .command)
@@ -69,12 +70,15 @@ struct OsmoControlApp: App {
                 Button("Shutter / Record") { phone.shutter() }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                     .disabled(phone.readyDevice == nil)
-                Button("Open Camera in Photo Mode") { phone.openCamera(video: false) }
-                Button("Open Camera in Video Mode") { phone.openCamera(video: true) }
+                Button("Photo Mode") { phone.openCamera(video: false) }
+                Button("Video Mode") { phone.openCamera(video: true) }
                 Divider()
                 Button(centerStage.isOn ? "Turn Off Center Stage" : "Turn On Center Stage") { centerStage.toggle() }
                 Button("Mirror Phone Screen") { phone.startLiveView(.mirror) }
-                Button("Show Camera Feed") { phone.startLiveView(.camera(back: true, record: false)) }
+                Button("Show Camera Feed") {
+                    phoneStream.userStop() // only one of them can have the camera
+                    phone.startLiveView(.camera(back: true, record: false))
+                }
                 Button("Stop Live View") { phone.stopLiveView() }
                 Divider()
                 Button("Copy Latest 5 Photos to Mac") { phone.fetchLatest(count: 5) }
@@ -127,7 +131,10 @@ struct MenuBarControls: View {
         .disabled(phone.readyDevice == nil)
         Divider()
         Button("Show Osmo Control") {
-            openWindow(id: "main")
+            let open = NSApp.windows.first {
+                $0.title == "Osmo Control" && $0.styleMask.contains(.titled) && ($0.isVisible || $0.isMiniaturized)
+            }
+            if let open { open.makeKeyAndOrderFront(nil) } else { openWindow(id: "main") }
             NSApp.activate(ignoringOtherApps: true)
         }
         .keyboardShortcut("0", modifiers: .command)

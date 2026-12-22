@@ -123,6 +123,7 @@ final class CenterStage: ObservableObject {
     /// Eases the crop towards the target, about a second to settle, like a camera operator.
     private func step() {
         let k: CGFloat = 0.045
+        let previous = current
         current = CGRect(x: current.minX + (target.minX - current.minX) * k,
                          y: current.minY + (target.minY - current.minY) * k,
                          width: current.width + (target.width - current.width) * k,
@@ -130,7 +131,7 @@ final class CenterStage: ObservableObject {
         let settled = abs(current.minX - target.minX) + abs(current.minY - target.minY)
             + abs(current.width - target.width) < 0.0005
         if settled { current = target }
-        stream?.setCrop(current)
+        if current != previous { stream?.setCrop(current) } // nothing to redraw while holding still
         if !isOn && settled && current == Self.full {
             timer?.invalidate()
             timer = nil
@@ -238,9 +239,10 @@ final class FaceFinder: @unchecked Sendable {
 /// Shown while Center Stage is on but nobody is in view.
 struct CenterStageBadge: View {
     @EnvironmentObject var centerStage: CenterStage
+    @EnvironmentObject var stream: PhoneStream
 
     var body: some View {
-        if centerStage.isOn && !centerStage.hasPeople {
+        if centerStage.isOn && !centerStage.hasPeople && stream.state == .streaming {
             Label("Center Stage · looking for people", systemImage: "person.crop.rectangle")
                 .pill()
                 .transition(.opacity)

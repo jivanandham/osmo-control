@@ -77,7 +77,7 @@ final class PhoneController: ObservableObject {
     // MARK: Devices
 
     func refreshDevices() async {
-        if adbPath == nil { locateTools() }
+        if adbPath == nil || scrcpyPath == nil { locateTools() }
         guard let adb = adbPath else { devices = []; return }
         let result = await Self.run(adb, ["devices", "-l"])
         let found = AndroidADB.parseDevices(result.output)
@@ -97,10 +97,10 @@ final class PhoneController: ObservableObject {
     }
 
     /// Opens the phone's Camera app in the current photo/video mode.
-    func launchCameraApp() {
+    func launchCameraApp(quietly: Bool = false) {
         let video = videoMode
         adb({ AndroidADB.openCamera(video: video, serial: $0) },
-            done: video ? "Camera app in video mode" : "Camera app in photo mode")
+            done: quietly ? nil : video ? "Camera app in video mode" : "Camera app in photo mode")
     }
 
     /// Takes a photo, or starts/stops recording. In Camera Only view the Mac does it from the
@@ -118,8 +118,8 @@ final class PhoneController: ObservableObject {
     /// Set by PhoneStream: true while the phone's Camera app must stay closed.
     var cameraAppBlocked: (@MainActor () -> Bool)?
 
-    func press(_ key: AndroidADB.KeyCode) {
-        adb({ AndroidADB.keyEvent(key, serial: $0) }, done: "Pressed \(key)")
+    func press(_ key: AndroidADB.KeyCode, quietly: Bool = false) {
+        adb({ AndroidADB.keyEvent(key, serial: $0) }, done: quietly ? nil : "Pressed \(key)")
     }
 
     func wake() {
@@ -157,7 +157,11 @@ final class PhoneController: ObservableObject {
         guard readyDevice != nil else { return report(notReadyMessage) }
         let end = Date().addingTimeInterval(duration)
         intervalShotsTaken = 0
+        // In video mode the shutter would start and stop recordings instead.
+        let switched = videoMode
+        if switched { openCamera(video: false) }
         intervalTask = Task { [weak self] in
+            if switched { try? await Task.sleep(nanoseconds: 1_500_000_000) }
             while !Task.isCancelled, Date() < end {
                 guard let self else { return }
                 self.shutter()
@@ -255,12 +259,16 @@ final class PhoneController: ObservableObject {
         }
     }
 
-    private func adb(_ makeArgs: (String) -> [String], done: String) {
+    private func adb(_ makeArgs: (String) -> [String], done: String?) {
         guard let adb = adbPath, let serial = readyDevice?.serial else { return report(notReadyMessage) }
         let args = makeArgs(serial)
         Task {
             let r = await Self.run(adb, args)
-            report(r.status == 0 ? done : "adb failed: \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            if r.status != 0 {
+                report("adb failed: \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            } else if let done {
+                report(done)
+            }
         }
     }
 

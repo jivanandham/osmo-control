@@ -45,8 +45,10 @@ final class PhoneStream: ObservableObject {
     }
     @Published private(set) var recordingSince: Date?
     @Published var backCamera = true
-    /// Changes each time a photo is saved on the Mac, for the shutter flash.
+    /// Changes each time a photo is taken on the Mac, for the shutter flash.
     @Published private(set) var flashes = 0
+    /// The newest photo or video saved on the Mac.
+    @Published private(set) var lastSaved: URL?
     /// True when a picture is on screen (live, or frozen while reconnecting).
     @Published private(set) var hasPicture = false
 
@@ -68,6 +70,9 @@ final class PhoneStream: ObservableObject {
     private var userStopped = false
     private var retries = 0
     private var retryTask: Task<Void, Never>?
+    /// Running while the phone is unplugged and the last picture is kept on screen.
+    private var unplugTask: Task<Void, Never>?
+    private var streamingSince: Date?
 
     init() {
         displayLayer.videoGravity = .resizeAspect
@@ -75,7 +80,10 @@ final class PhoneStream: ObservableObject {
         output = VideoOutput(layer: displayLayer)
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.stop() }
+            MainActor.assumeIsolated {
+                self?.stopRecording(waitUntilSaved: true)
+                self?.stop()
+            }
         }
         if DemoMode.isOn && DemoMode.page == "main" {
             source = .cameraOnly
@@ -89,7 +97,7 @@ final class PhoneStream: ObservableObject {
     var acceptsTouches: Bool { source == .cameraApp && state == .streaming }
     /// In Camera Only view the Mac takes the photos and videos, so the phone's Camera app
     /// never has to take the camera away from the stream.
-    var capturesOnMac: Bool { source == .cameraOnly && isActive }
+    var capturesOnMac: Bool { source == .cameraOnly && state != .idle }
 
     /// Connects the phone's shutter and Photo/Video to this stream, and starts the stream
     /// whenever the phone is plugged in.
@@ -116,8 +124,10 @@ final class PhoneStream: ObservableObject {
     private func phoneChanged() {
         guard !DemoMode.isOn, let phone else { return }
         if phone.readyDevice == nil {
-            if state != .idle { stop(clearPicture: true) }
             userStopped = false // plugging the phone back in turns the camera on again
+            if hasPicture { waitForPhone() } else if state != .idle { stop() }
+        } else if unplugTask != nil {
+            start(phone: phone) // back again: carry on from the frozen picture
         } else if state == .idle, !userStopped, phone.scrcpyPath != nil {
             start(phone: phone)
         }
@@ -129,33 +139,47 @@ final class PhoneStream: ObservableObject {
     func start(phone: PhoneController) {
         userStopped = false
         retries = 0
+        state = .starting
         connect(phone: phone)
     }
 
     /// Stops the stream. Called by the user: no automatic start until they start it again.
     func userStop() {
         userStopped = true
-        stop(clearPicture: true)
+        stop()
+    }
+
+    /// The cable came loose: keep the last picture for a while in case the phone comes back.
+    private func waitForPhone() {
+        guard unplugTask == nil else { return }
+        retryTask?.cancel()
+        retryTask = nil
+        closeSession()
+        state = .reconnecting
+        unplugTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.stop()
+        }
     }
 
     private func connect(phone: PhoneController) {
         let source = self.source
-        retryTask?.cancel()
-        retryTask = nil
+        cancelWaiting()
         closeSession()
         guard let adb = phone.adbPath, let device = phone.readyDevice else {
-            state = .failed("Connect your phone by USB first")
+            giveUp("Connect your phone by USB first")
             return
         }
         guard let scrcpy = phone.scrcpyPath else {
-            state = .failed("Install scrcpy to see the phone in the app (Settings › Phone)")
+            giveUp("Install scrcpy to see the phone in the app (Settings › Phone)")
             return
         }
         if state != .reconnecting { state = .starting }
         if source == .cameraApp {
-            phone.launchCameraApp()
+            phone.launchCameraApp(quietly: true)
         } else {
-            phone.press(.home) // close the Camera app so it lets go of the camera
+            phone.press(.home, quietly: true) // close the Camera app so it lets go of the camera
         }
 
         let session = StreamSession(adb: adb, scrcpy: scrcpy, serial: device.serial,
@@ -175,15 +199,26 @@ final class PhoneStream: ObservableObject {
         session.start()
     }
 
-    func stop(clearPicture: Bool = true) {
+    private func stop() {
+        cancelWaiting()
+        closeSession()
+        output.flush(keepImage: false)
+        hasPicture = false
+        state = .idle
+    }
+
+    /// Clears the frozen picture so the message and Try Again show.
+    private func giveUp(_ message: String) {
+        output.flush(keepImage: false)
+        hasPicture = false
+        state = .failed(message)
+    }
+
+    private func cancelWaiting() {
         retryTask?.cancel()
         retryTask = nil
-        closeSession()
-        if clearPicture {
-            output.flush(keepImage: false)
-            hasPicture = false
-        }
-        state = .idle
+        unplugTask?.cancel()
+        unplugTask = nil
     }
 
     private func closeSession() {
@@ -195,8 +230,11 @@ final class PhoneStream: ObservableObject {
 
     /// Tries again after a growing pause (1, 2, 4, 8 s…), keeping the last picture on screen.
     private func scheduleRetry(after failure: String) {
+        // Only a stream that lasted counts as recovered; one that dies at once uses up a try.
+        if let since = streamingSince, Date().timeIntervalSince(since) > 10 { retries = 0 }
+        streamingSince = nil
         guard !userStopped, let phone, phone.readyDevice != nil, retries < 6 else {
-            state = .failed(failure)
+            giveUp(failure)
             return
         }
         retries += 1
@@ -233,24 +271,33 @@ final class PhoneStream: ObservableObject {
         let folder = FileManager.default.urls(for: directory, in: .userDomainMask)[0]
             .appendingPathComponent("Osmo Control", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        return folder.appendingPathComponent("Osmo-\(stamp).\(ext)")
+        // Milliseconds keep quick shots from overwriting each other.
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss.SSS"
+        return folder.appendingPathComponent("Osmo \(formatter.string(from: Date())).\(ext)")
     }
 
     /// Saves the next frame (as framed on screen) to Pictures › Osmo Control.
     func takePhoto() {
-        guard state == .streaming else { return }
+        guard state == .streaming else { return reportNoPicture() }
         let url = Self.newFile(in: .picturesDirectory, extension: "jpg")
         flashes += 1
-        weak var phone = self.phone
-        frameTap.captureNext { buffer, crop in
+        frameTap.captureNext { [weak self] buffer, crop in
             let saved = FramedRecorder.writePhoto(buffer, crop: crop, to: url)
             DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    phone?.report(saved ? "Photo saved to Pictures › Osmo Control" : "Couldn't save the photo")
-                }
+                MainActor.assumeIsolated { self?.finished(saved ? url : nil, "Photo") }
             }
         }
+    }
+
+    private func finished(_ url: URL?, _ kind: String) {
+        if let url { lastSaved = url }
+        phone?.report(url != nil ? "\(kind) saved" : "Couldn't save the \(kind.lowercased())")
+    }
+
+    private func reportNoPicture() {
+        phone?.report("The camera isn't ready yet")
     }
 
     func toggleRecording() {
@@ -259,27 +306,28 @@ final class PhoneStream: ObservableObject {
 
     /// Records what the preview shows (with Center Stage framing) to Movies › Osmo Control.
     func startRecording() {
-        guard state == .streaming, framedRecorder == nil else { return }
+        guard framedRecorder == nil else { return }
+        guard state == .streaming else { return reportNoPicture() }
         let recorder = FramedRecorder(url: Self.newFile(in: .moviesDirectory, extension: "mp4"))
         framedRecorder = recorder
         frameTap.recorder = recorder
         recordingSince = Date()
     }
 
-    func stopRecording() {
+    /// `waitUntilSaved` is for quitting: an MP4 that isn't finished can't be played.
+    func stopRecording(waitUntilSaved: Bool = false) {
         guard let recorder = framedRecorder else { return }
         framedRecorder = nil
         frameTap.recorder = nil
         recordingSince = nil
-        weak var phone = self.phone
-        recorder.finish { url in
+        let done = DispatchSemaphore(value: 0)
+        recorder.finish { [weak self] url in
+            done.signal()
             DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    phone?.report(url != nil ? "Video saved to Movies › Osmo Control" : "Couldn't save the video")
-                    if let url { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                }
+                MainActor.assumeIsolated { self?.finished(url, "Video") }
             }
         }
+        if waitUntilSaved { _ = done.wait(timeout: .now() + 5) }
     }
 
     // MARK: Stream events (main thread; frames don't come here)
@@ -303,7 +351,7 @@ final class PhoneStream: ObservableObject {
         case .firstFrame:
             state = .streaming
             hasPicture = true
-            retries = 0
+            streamingSince = Date()
         }
     }
 }
@@ -366,10 +414,9 @@ final class StreamSession: @unchecked Sendable {
     private var video: LocalSocket?
     private var control: LocalSocket?
 
-    /// Work done once per app run: the scrcpy version, and which phones already have the server.
+    /// The scrcpy version is looked up once per app run.
     private static let cacheLock = NSLock()
     private static var versions: [String: String] = [:]
-    private static var pushed: Set<String> = []
 
     init(adb: String, scrcpy: String, serial: String, source: Scrcpy.VideoSource, output: VideoOutput) {
         self.adb = adb
@@ -426,22 +473,17 @@ final class StreamSession: @unchecked Sendable {
     }
 
     private func run() {
-        // 1. Find the server that matches the installed scrcpy, and push it to the phone (once per run).
+        // 1. Find the server that matches the installed scrcpy, and push it to the phone
+        //    (every time: the server deletes itself from the phone once it has started).
         guard let version = scrcpyVersion() else {
             return fail("Couldn't read the scrcpy version — reinstall scrcpy")
         }
         guard let serverFile = Self.serverFile(scrcpy: scrcpy) else {
             return fail("scrcpy-server not found next to scrcpy — reinstall scrcpy")
         }
-        let pushKey = "\(serial)|\(serverFile)|\(version)"
-        Self.cacheLock.lock()
-        let alreadyPushed = Self.pushed.contains(pushKey)
-        Self.cacheLock.unlock()
-        if !alreadyPushed {
-            let push = Self.runSync(adb, ["-s", serial, "push", serverFile, Scrcpy.deviceServerPath])
-            guard push.status == 0 else { return fail("Couldn't copy scrcpy-server to the phone: \(push.output.lastLine)") }
-            Self.cacheLock.lock(); Self.pushed.insert(pushKey); Self.cacheLock.unlock()
-        }
+        let push = Self.runSync(adb, ["-s", serial, "push", serverFile, Scrcpy.deviceServerPath])
+        guard push.status == 0 else { return fail("Couldn't copy scrcpy-server to the phone: \(push.output.lastLine)") }
+        if isStopped { return }
 
         // 2. Forward a local port to the server's socket and start the server.
         let forward = Self.runSync(adb, ["-s", serial, "forward", "tcp:\(port)",
@@ -455,11 +497,16 @@ final class StreamSession: @unchecked Sendable {
                                                    maxSize: source == .screen ? 1280 : 1920, control: wantsControl)
         let log = Pipe()
         let lastLine = PhoneController.LastLine()
-        log.fileHandleForReading.readabilityHandler = { lastLine.feed($0.availableData) }
+        log.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            // Empty means the server ended. Without this the handler is called non-stop from then on.
+            if data.isEmpty { handle.readabilityHandler = nil } else { lastLine.feed(data) }
+        }
         process.standardOutput = log
         process.standardError = log
         do { try process.run() } catch { return fail("Couldn't start the phone server: \(error.localizedDescription)") }
-        lock.lock(); server = process; lock.unlock()
+        lock.lock(); server = process; let stoppedMeanwhile = stopped; lock.unlock()
+        if stoppedMeanwhile { return process.terminate() } // stop() ran before there was a server to end
 
         // 3. Connect. The first socket proves the server is listening by sending one byte.
         var connected: LocalSocket?
@@ -469,8 +516,6 @@ final class StreamSession: @unchecked Sendable {
             Thread.sleep(forTimeInterval: 0.1)
         }
         guard let videoSocket = connected else {
-            // The phone may have been cleaned up meanwhile: push again next time.
-            Self.cacheLock.lock(); Self.pushed.remove(pushKey); Self.cacheLock.unlock()
             return fail("The phone didn't start streaming. \(lastLine.value ?? "")".trimmingCharacters(in: .whitespaces))
         }
         lock.lock(); video = videoSocket; lock.unlock()
@@ -498,6 +543,7 @@ final class StreamSession: @unchecked Sendable {
             let events: [ScrcpyStreamParser.Event]
             do { events = try parser.feed(Array(buffer[0..<count])) } catch { return fail("Unexpected data from the phone") }
             for event in events {
+                if isStopped { return } // don't draw over the next session's picture
                 switch event {
                 case let .codec(id):
                     if id == 0 || id == 1 { return fail(source == .screen ? "The phone refused to share its screen"
@@ -707,8 +753,11 @@ final class LocalSocket: @unchecked Sendable {
         guard !closed else { return }
         closed = true
         shutdown(fd, SHUT_RDWR)
-        Darwin.close(fd)
     }
+
+    /// Closed only once nobody uses it: a reused number would let the old reader steal the
+    /// next connection's data.
+    deinit { Darwin.close(fd) }
 }
 
 // MARK: - Frames for Center Stage, photos and recording
@@ -719,7 +768,7 @@ final class FrameTap: @unchecked Sendable {
     private var _analyzer: ((CVPixelBuffer) -> Void)?
     private var _recorder: FramedRecorder?
     private var _crop = CGRect(x: 0, y: 0, width: 1, height: 1)
-    private var _snapshot: ((CVPixelBuffer, CGRect) -> Void)?
+    private var _snapshots: [(CVPixelBuffer, CGRect) -> Void] = []
 
     var analyzer: ((CVPixelBuffer) -> Void)? {
         get { lock.lock(); defer { lock.unlock() }; return _analyzer }
@@ -734,29 +783,32 @@ final class FrameTap: @unchecked Sendable {
         set { lock.lock(); _crop = newValue; lock.unlock() }
     }
 
-    /// Hands the next decoded frame (and the crop at that moment) to `handler`, on the stream thread.
+    /// Hands the next decoded frame (and the crop at that moment) to `handler`, on a background queue.
     func captureNext(_ handler: @escaping (CVPixelBuffer, CGRect) -> Void) {
-        lock.lock(); _snapshot = handler; lock.unlock()
+        lock.lock(); _snapshots.append(handler); lock.unlock()
     }
 
     /// Called on the stream thread for every decoded frame.
     func deliver(_ buffer: CVPixelBuffer, _ time: CMTime) {
         lock.lock()
-        let (analyzer, recorder, crop, snapshot) = (_analyzer, _recorder, _crop, _snapshot)
-        _snapshot = nil
+        let (analyzer, recorder, crop, snapshots) = (_analyzer, _recorder, _crop, _snapshots)
+        _snapshots.removeAll()
         lock.unlock()
         analyzer?(buffer)
         recorder?.append(buffer, crop: crop, time: time)
-        if let snapshot { DispatchQueue.global(qos: .userInitiated).async { snapshot(buffer, crop) } }
+        for snapshot in snapshots { DispatchQueue.global(qos: .userInitiated).async { snapshot(buffer, crop) } }
     }
 }
 
 /// Records the framed picture: crops and scales each decoded frame back to full size and
-/// encodes it to H.264. Used while Center Stage is on. Thread-safe.
+/// encodes it to H.264, on its own queue so recording never holds up the live picture.
 final class FramedRecorder: @unchecked Sendable {
     private let url: URL
     private let lock = NSLock()
-    private let context = CIContext()
+    private let queue = DispatchQueue(label: "osmo.recorder", qos: .userInitiated)
+    private var pending = 0
+    /// Expensive to make, safe to share between threads.
+    private static let context = CIContext()
     private var writer: AVAssetWriter?
     private var input: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
@@ -768,8 +820,19 @@ final class FramedRecorder: @unchecked Sendable {
 
     func append(_ buffer: CVPixelBuffer, crop: CGRect, time: CMTime) {
         lock.lock()
-        defer { lock.unlock() }
-        guard !failed, !finished, time.isValid else { return }
+        let accept = !finished && pending < 4 // drop frames rather than fall behind
+        if accept { pending += 1 }
+        lock.unlock()
+        guard accept else { return }
+        queue.async { [self] in
+            write(buffer, crop: crop, time: time)
+            lock.lock(); pending -= 1; lock.unlock()
+        }
+    }
+
+    /// On `queue`.
+    private func write(_ buffer: CVPixelBuffer, crop: CGRect, time: CMTime) {
+        guard !failed, time.isValid else { return }
         let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
         if writer == nil {
             let outWidth = width & ~1, outHeight = height & ~1
@@ -809,7 +872,7 @@ final class FramedRecorder: @unchecked Sendable {
               let output else { return }
 
         let outSize = CGSize(width: CVPixelBufferGetWidth(output), height: CVPixelBufferGetHeight(output))
-        context.render(Self.framed(CIImage(cvPixelBuffer: buffer), crop: crop, size: outSize), to: output)
+        Self.context.render(Self.framed(CIImage(cvPixelBuffer: buffer), crop: crop, size: outSize), to: output)
         adaptor.append(output, withPresentationTime: time)
     }
 
@@ -817,7 +880,6 @@ final class FramedRecorder: @unchecked Sendable {
     static func writePhoto(_ buffer: CVPixelBuffer, crop: CGRect, to url: URL) -> Bool {
         let image = framed(CIImage(cvPixelBuffer: buffer), crop: crop,
                            size: CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer)))
-        let context = CIContext()
         guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return false }
         do {
             try context.writeJPEGRepresentation(of: image, to: url, colorSpace: space,
@@ -840,14 +902,13 @@ final class FramedRecorder: @unchecked Sendable {
     }
 
     func finish(_ completion: @escaping (URL?) -> Void) {
-        lock.lock()
-        finished = true
-        let (writer, input) = (self.writer, self.input)
-        lock.unlock()
-        guard let writer, let input else { return completion(nil) }
-        input.markAsFinished()
-        let url = self.url
-        writer.finishWriting { completion(writer.status == .completed ? url : nil) }
+        lock.lock(); finished = true; lock.unlock()
+        queue.async { [self] in // after the frames already waiting
+            guard let writer, let input else { return completion(nil) }
+            input.markAsFinished()
+            let url = self.url
+            writer.finishWriting { completion(writer.status == .completed ? url : nil) }
+        }
     }
 }
 
