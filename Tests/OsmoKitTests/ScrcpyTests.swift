@@ -17,7 +17,7 @@ final class ScrcpyTests: XCTestCase {
         XCTAssertEqual(camera, ["-s", "S", "shell", "CLASSPATH=/data/local/tmp/scrcpy-server.jar", "app_process", "/",
                                 "com.genymobile.scrcpy.Server", "5.1", "scid=1234abcd", "log_level=info", "audio=false",
                                 "video_codec=h264", "tunnel_forward=true", "max_size=1280", "control=false",
-                                "video_source=camera", "camera_facing=back"])
+                                "video_source=camera", "camera_facing=back", "camera_ar=16:9"])
         let screen = Scrcpy.serverArguments(serial: "S", version: "5.1", scid: 1, source: .screen, maxSize: 1600, control: true)
         XCTAssertFalse(screen.contains("control=false"))
         XCTAssertTrue(screen.contains("stay_awake=true"))

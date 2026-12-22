@@ -43,6 +43,6 @@ final class AndroidADBTests: XCTestCase {
         XCTAssertEqual(AndroidADB.openCamera(video: true, serial: "X").last, "android.media.action.VIDEO_CAMERA")
         XCTAssertEqual(AndroidADB.pull("a.jpg", to: "/tmp", serial: "X"), ["-s", "X", "pull", "/sdcard/DCIM/Camera/a.jpg", "/tmp"])
         XCTAssertEqual(AndroidADB.scrcpyCamera(serial: "X", title: "T", back: true, recordTo: "/m.mp4"),
-                       ["--serial=X", "--video-source=camera", "--camera-facing=back", "--window-title=T", "--record=/m.mp4"])
+                       ["--serial=X", "--video-source=camera", "--camera-facing=back", "--camera-ar=16:9", "--window-title=T", "--record=/m.mp4"])
     }
 }

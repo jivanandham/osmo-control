@@ -56,7 +56,9 @@ public enum Scrcpy {
         case .screen:
             args.append("stay_awake=true")
         case let .camera(back):
-            args += ["video_source=camera", "camera_facing=\(back ? "back" : "front")"]
+            // Without a shape scrcpy takes the widest and then tallest size, often a square
+            // that cuts off the sides. 16:9 is what phones record video in.
+            args += ["video_source=camera", "camera_facing=\(back ? "back" : "front")", "camera_ar=16:9"]
         }
         return args
     }

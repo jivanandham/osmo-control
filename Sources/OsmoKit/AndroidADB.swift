@@ -107,7 +107,7 @@ public enum AndroidADB {
     /// Stream the phone's camera itself (Android 12+), optionally recording to a file on the Mac.
     public static func scrcpyCamera(serial: String, title: String, back: Bool, recordTo path: String?) -> [String] {
         var args = ["--serial=\(serial)", "--video-source=camera",
-                    "--camera-facing=\(back ? "back" : "front")", "--window-title=\(title)"]
+                    "--camera-facing=\(back ? "back" : "front")", "--camera-ar=16:9", "--window-title=\(title)"]
         if let path { args.append("--record=\(path)") }
         return args
     }

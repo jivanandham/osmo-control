@@ -119,7 +119,7 @@ The camera turns on by itself when you plug the phone in, and reconnects by itse
 
 **Two views**
 
-- **Camera Only** (default): the camera's picture without the camera app (Android 12+). Photos and videos are taken by the Mac from the picture, framed like the preview, and saved to `Pictures/Osmo Control` and `Movies/Osmo Control`. The phone's camera app is never opened, so nothing interrupts the picture.
+- **Camera Only** (default): the camera's picture without the camera app (Android 12+), in 16:9 widescreen like the phone's own video. Photos and videos are taken by the Mac from the picture, framed like the preview, and saved to `Pictures/Osmo Control` and `Movies/Osmo Control`. The phone's camera app is never opened, so nothing interrupts the picture.
 - **Camera App**: the phone's camera app inside Osmo Control. Click on the picture to tap the phone (zoom, lens, settings). Photos and videos are saved on the phone; the shutter presses the volume key, which Google Camera uses as its shutter.
 
 **Also**: Settings › Motion › Time-lapse can take a photo every N seconds while the gimbal pans slowly.
