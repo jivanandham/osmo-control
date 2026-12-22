@@ -111,7 +111,8 @@ brew install android-platform-tools scrcpy
 | Photo / Video | Chooses what the shutter does. Switching never restarts the picture |
 | Shutter (P) | Takes a photo, or starts/stops a video. A red square means it's recording |
 | Center Stage (T) | Keeps people framed (see below) |
-| ••• menu | Camera Only or Camera App view, front/back lens, turn the camera on/off, open it in a separate window, copy the phone's latest photos to the Mac |
+| Switch camera | Swaps the back and front camera (Camera Only view). A recording in progress is saved first |
+| ••• menu | Camera Only or Camera App view, turn the camera on/off, open it in a separate window, copy the phone's latest photos to the Mac |
 | Gimbal (bottom left) | A small stick with Recenter and Stop, once the gimbal is connected. Until then, a **Connect Gimbal** button |
 
 The camera turns on by itself when you plug the phone in, and reconnects by itself if the cable or phone hiccups. The last picture stays on screen while it does (up to 15 seconds if the cable is out). After a photo or video, click **Show** in the message at the top to find it in Finder.

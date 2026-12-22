@@ -143,6 +143,13 @@ final class PhoneStream: ObservableObject {
         connect(phone: phone)
     }
 
+    /// Switches between the back and front camera, keeping the last picture up meanwhile.
+    func flipCamera() {
+        guard source == .cameraOnly else { return }
+        backCamera.toggle()
+        if state != .idle, let phone { start(phone: phone) }
+    }
+
     /// Stops the stream. Called by the user: no automatic start until they start it again.
     func userStop() {
         userStopped = true

@@ -294,25 +294,35 @@ struct ControlBar: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 120)
+            .frame(width: 138)
             .help(stream.capturesOnMac ? "Photos and videos are saved on the Mac" : "The phone's Camera app saves photos and videos")
 
             CaptureButton(video: phone.videoMode, recording: stream.recordingSince != nil) { phone.shutter() }
                 .disabled(phone.readyDevice == nil)
                 .help(shutterHelp)
 
-            HStack(spacing: 20) {
+            HStack(spacing: 12) {
                 IconToggle(icon: "person.crop.rectangle", isOn: centerStage.isOn) { centerStage.toggle() }
                     .help(centerStage.isOn ? "Turn off Center Stage (T)" : "Center Stage: keep people framed (T)")
+                IconToggle(icon: "arrow.triangle.2.circlepath.camera", isOn: false) { stream.flipCamera() }
+                    .disabled(stream.source != .cameraOnly || phone.readyDevice == nil)
+                    .opacity(stream.source == .cameraOnly && phone.readyDevice != nil ? 1 : 0.4)
+                    .help(flipHelp)
+                    .accessibilityLabel("Switch camera")
                 MoreMenu()
             }
-            .frame(width: 120)
+            .frame(width: 138)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.white.opacity(0.08)))
         .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
+    }
+
+    private var flipHelp: String {
+        if stream.source == .cameraApp { return "In Camera App view, use the switch button in the phone's picture" }
+        return stream.backCamera ? "Switch to the front camera" : "Switch to the back camera"
     }
 
     private var shutterHelp: String {
@@ -394,16 +404,7 @@ struct MoreMenu: View {
             }
             .pickerStyle(.inline)
 
-            if stream.source == .cameraOnly {
-                Picker("Lens", selection: Binding(get: { stream.backCamera }, set: { newValue in
-                    stream.backCamera = newValue
-                    if stream.state != .idle { stream.start(phone: phone) }
-                })) {
-                    Text("Back Camera").tag(true)
-                    Text("Front Camera").tag(false)
-                }
-                .pickerStyle(.inline)
-            } else {
+            if stream.source == .cameraApp {
                 Button("Phone Back") { phone.press(.back) }
                 Button("Phone Home") { phone.press(.home) }
             }
