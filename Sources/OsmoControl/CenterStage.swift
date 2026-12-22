@@ -235,49 +235,16 @@ final class FaceFinder: @unchecked Sendable {
 
 // MARK: - Controls
 
-/// The Center Stage switch in the preview's control bar.
-struct CenterStageButton: View {
-    @EnvironmentObject var centerStage: CenterStage
-
-    var body: some View {
-        if centerStage.isOn {
-            button.buttonStyle(.borderedProminent)
-        } else {
-            button.buttonStyle(.bordered)
-        }
-    }
-
-    private var button: some View {
-        Button {
-            centerStage.toggle()
-        } label: {
-            Label("Center Stage", systemImage: "person.crop.rectangle")
-        }
-        .help(centerStage.isOn ? "Turn off Center Stage (T)" : "Keep people framed automatically (T)")
-    }
-}
-
-/// Small status label on the preview while Center Stage is on.
+/// Shown while Center Stage is on but nobody is in view.
 struct CenterStageBadge: View {
     @EnvironmentObject var centerStage: CenterStage
 
     var body: some View {
-        if centerStage.isOn {
-            VStack {
-                HStack {
-                    Spacer()
-                    Label(centerStage.hasPeople ? "Center Stage" : "Center Stage · looking for people",
-                          systemImage: "person.crop.rectangle")
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.black.opacity(0.5), in: Capsule())
-                }
-                Spacer()
-            }
-            .padding(10)
-            .allowsHitTesting(false)
+        if centerStage.isOn && !centerStage.hasPeople {
+            Label("Center Stage · looking for people", systemImage: "person.crop.rectangle")
+                .pill()
+                .transition(.opacity)
+                .allowsHitTesting(false)
         }
     }
 }

@@ -88,29 +88,35 @@ final class PhoneController: ObservableObject {
 
     // MARK: Camera actions
 
+    /// Switches between photo and video. In Camera Only view the Mac captures, so this only
+    /// changes what the shutter does — nothing restarts.
     func openCamera(video: Bool) {
         videoMode = video
-        withCameraApp { [weak self] in
-            self?.adb({ AndroidADB.openCamera(video: video, serial: $0) },
-                      done: video ? "Opened camera in video mode" : "Opened camera in photo mode")
-        }
+        if let blocked = cameraAppBlocked, blocked() { return }
+        launchCameraApp()
     }
 
-    /// Takes a photo, or starts/stops recording when the camera app is in video mode.
+    /// Opens the phone's Camera app in the current photo/video mode.
+    func launchCameraApp() {
+        let video = videoMode
+        adb({ AndroidADB.openCamera(video: video, serial: $0) },
+            done: video ? "Camera app in video mode" : "Camera app in photo mode")
+    }
+
+    /// Takes a photo, or starts/stops recording. In Camera Only view the Mac does it from the
+    /// stream; otherwise the phone's Camera app does.
     func shutter() {
+        if let mac = macShutter, mac(videoMode) { return }
         let key = shutterKey.code
-        withCameraApp { [weak self] in
-            self?.adb({ AndroidADB.keyEvent(key, serial: $0) }, done: "Shutter pressed")
-        }
+        adb({ AndroidADB.keyEvent(key, serial: $0) }, done: videoMode ? "Recording started or stopped on the phone" : "Photo taken on the phone")
     }
 
-    /// Set by PhoneStream. Android lets one app use a camera at a time, so while the preview
-    /// streams the camera directly it must hand the camera back before the Camera app is used.
-    var prepareForCameraApp: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
-
-    private func withCameraApp(_ action: @escaping @MainActor () -> Void) {
-        if let prepare = prepareForCameraApp { prepare(action) } else { action() }
-    }
+    /// Set by PhoneStream: handles the shutter on the Mac (true) or leaves it to the phone (false).
+    /// Android lets one app use a camera at a time, so in Camera Only view the phone's Camera
+    /// app must not be used.
+    var macShutter: (@MainActor (_ video: Bool) -> Bool)?
+    /// Set by PhoneStream: true while the phone's Camera app must stay closed.
+    var cameraAppBlocked: (@MainActor () -> Bool)?
 
     func press(_ key: AndroidADB.KeyCode) {
         adb({ AndroidADB.keyEvent(key, serial: $0) }, done: "Pressed \(key)")

@@ -4,7 +4,7 @@ A native macOS app (and command-line tool) that controls a **DJI Osmo Mobile** g
 
 - **Live control:** an on-screen joystick, the keyboard (arrows/WASD), or any game controller (Xbox, PlayStation or MFi).
 - **Move to angle** (Settings › Motion): absolute or relative yaw, pitch and roll, with a set move time.
-- **Time-lapse** (Settings › Motion): slow, steady pans over many minutes, optionally with a phone photo every few seconds. A running time-lapse shows under the preview with a Stop button.
+- **Time-lapse** (Settings › Motion): slow, steady pans over many minutes, optionally with a phone photo every few seconds. A running time-lapse shows at the top of the picture with a Stop button.
 - **Center Stage:** automatic framing of the people in the phone's live view, like Center Stage on a Mac or iPad, using Apple's Vision framework on the Mac.
 - **Battery** readout, and attitude when the gimbal reports it.
 - **Phone camera over USB:** control the phone on the gimbal (tested target: Pixel 6a): open photo/video mode, take a photo or start/stop recording, see a live view on the Mac, copy new photos to the Mac, and take photos automatically during a timed pan.
@@ -91,7 +91,7 @@ Live control sends speed commands at 10 Hz. Each command only lasts 0.3 s, so th
 
 ## Phone camera (Android over USB)
 
-The **Phone camera** panel controls the phone mounted on the gimbal through its USB cable. It uses two free tools: Google's `adb` and `scrcpy`.
+Osmo Control controls the phone mounted on the gimbal through its USB cable. It uses two free tools: Google's `adb` and `scrcpy`.
 
 **One-time setup**
 
@@ -104,24 +104,28 @@ The **Phone camera** panel controls the phone mounted on the gimbal through its 
 brew install android-platform-tools scrcpy
 ```
 
-**What it can do** (camera controls are on the main screen; setup is in Settings → Phone)
+**The main window** is the camera picture, filling the window. A small bar floats over it and fades away when you stop moving the mouse:
 
-| Button | What happens |
+| Control | What happens |
 |---|---|
-| Preview → Camera App | Shows the phone's camera app inside Osmo Control. Click on the picture to tap the phone (zoom, lens, settings) |
-| Preview → Camera Only | Shows the camera's picture inside Osmo Control, without the camera app (Android 12+) |
-| Preview → Record | Records whatever the preview shows to an MP4 in `Movies/Osmo Control` |
-| Photo mode / Video mode | Opens the camera app in that mode |
-| Shutter / Record (P) | Presses the volume key, which Google Camera uses as the shutter by default: takes a photo, or starts/stops a video |
-| Mirror phone screen | Shows the phone's screen in a Mac window. Click on it to use every camera control: zoom, lens, settings |
-| Camera feed | Streams the phone's camera straight to a Mac window. You can capture that window in OBS |
-| Record feed to Mac | Same, and saves an MP4 in `Movies/Osmo Control` |
-| Copy latest N to Mac | Copies the newest photos/videos to `Pictures/Osmo Control` |
-| Settings › Motion › Time-lapse with Phone photo every N s | Motion time-lapse: the gimbal pans slowly while the phone takes a photo at each interval |
+| Photo / Video | Chooses what the shutter does. Switching never restarts the picture |
+| Shutter (P) | Takes a photo, or starts/stops a video. A red square means it's recording |
+| Center Stage (T) | Keeps people framed (see below) |
+| ••• menu | Camera Only or Camera App view, front/back lens, turn the camera on/off, open it in a separate window, copy the phone's latest photos to the Mac |
+| Gimbal (bottom left) | A small stick with Recenter and Stop, once the gimbal is connected. Until then, a **Connect Gimbal** button |
+
+The camera turns on by itself when you plug the phone in, and reconnects by itself if the cable or phone hiccups. The last picture stays on screen while it does.
+
+**Two views**
+
+- **Camera Only** (default): the camera's picture without the camera app (Android 12+). Photos and videos are taken by the Mac from the picture, framed like the preview, and saved to `Pictures/Osmo Control` and `Movies/Osmo Control`. The phone's camera app is never opened, so nothing interrupts the picture.
+- **Camera App**: the phone's camera app inside Osmo Control. Click on the picture to tap the phone (zoom, lens, settings). Photos and videos are saved on the phone; the shutter presses the volume key, which Google Camera uses as its shutter.
+
+**Also**: Settings › Motion › Time-lapse can take a photo every N seconds while the gimbal pans slowly.
 
 Notes:
 - Unlock the phone first. Android doesn't allow unlocking a PIN-protected phone this way.
-- *Camera feed* and the phone's camera app can't use the camera at the same time. Use *Mirror phone screen* while the camera app is open.
+- Android lets one app use the camera at a time, so don't open the phone's camera app yourself while you're in Camera Only view.
 - If your camera app uses a different shutter key, switch **Shutter** to *Camera key*.
 
 ## Center Stage
@@ -129,9 +133,9 @@ Notes:
 Like Center Stage on a Mac or iPad: the app finds the people in the phone's picture and smoothly crops and zooms the preview to keep everyone framed.
 
 1. Show the phone's camera in the app (Camera App or Camera Only).
-2. Click **Center Stage** under the preview, or press **T**.
+2. Click the **Center Stage** button (the person in a frame) in the floating bar, or press **T**.
 
-It frames everyone in view together and leaves room above their heads. It glides gently, ignores small movements, and zooms back out a few seconds after people leave. When nobody faces the camera, it follows upper bodies instead. Choose **Close**, **Medium** or **Wide** framing in **Settings › Phone**. A recording made with **Record** under the preview while Center Stage is on is framed the same way. The gimbal doesn't move: the framing is digital, done on the Mac, and nothing leaves your computer.
+It frames everyone in view together and leaves room above their heads. It glides gently, ignores small movements, and zooms back out a few seconds after people leave. When nobody faces the camera, it follows upper bodies instead. Choose **Close**, **Medium** or **Wide** framing in **Settings › Phone**. Photos and videos taken in Camera Only view while Center Stage is on are framed the same way. The gimbal doesn't move: the framing is digital, done on the Mac, and nothing leaves your computer.
 
 ## Command-line tool
 

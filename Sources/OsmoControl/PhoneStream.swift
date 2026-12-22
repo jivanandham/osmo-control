@@ -1,9 +1,11 @@
 #if os(macOS)
 import AppKit
 import AVFoundation
+import Combine
 import CoreImage
 import CoreMedia
 import Darwin
+import ImageIO
 import OsmoKit
 import SwiftUI
 import VideoToolbox
@@ -11,12 +13,17 @@ import VideoToolbox
 /// Shows the phone's screen or camera inside the app: starts `scrcpy-server` on the
 /// phone through adb, reads its H.264 stream over a local socket and displays it with
 /// AVSampleBufferDisplayLayer. Taps on the picture are sent back as touches.
+///
+/// Video frames never touch the main thread: the stream thread hands them straight to the
+/// display layer (and recorder), so the interface stays smooth. The stream starts by itself
+/// when the phone is plugged in and reconnects by itself if it drops, keeping the last
+/// picture on screen meanwhile.
 @MainActor
 final class PhoneStream: ObservableObject {
     enum Source: String, CaseIterable, Identifiable {
-        /// The phone's screen (e.g. the camera app), interactive.
+        /// The phone's screen (e.g. the camera app), interactive. The phone saves photos and videos.
         case cameraApp
-        /// The camera itself, without app UI.
+        /// The camera itself, without app UI. Photos and videos are saved on the Mac.
         case cameraOnly
         var id: String { rawValue }
         var label: String { self == .cameraApp ? "Camera App" : "Camera Only" }
@@ -26,30 +33,46 @@ final class PhoneStream: ObservableObject {
         case idle
         case starting
         case streaming
+        /// Lost the stream; trying again on its own.
+        case reconnecting
         case failed(String)
     }
 
     @Published private(set) var state: State = .idle
     @Published private(set) var videoSize: CGSize = .zero
-    @Published var source: Source = .cameraApp
+    @Published var source: Source = Source(rawValue: UserDefaults.standard.string(forKey: "streamSource") ?? "") ?? .cameraOnly {
+        didSet { UserDefaults.standard.set(source.rawValue, forKey: "streamSource") }
+    }
     @Published private(set) var recordingSince: Date?
     @Published var backCamera = true
-    /// Decoded frames go here on a background thread, for Center Stage and framed recording.
+    /// Changes each time a photo is saved on the Mac, for the shutter flash.
+    @Published private(set) var flashes = 0
+    /// True when a picture is on screen (live, or frozen while reconnecting).
+    @Published private(set) var hasPicture = false
+
+    /// Decoded frames go here on a background thread, for Center Stage, photos and framed recording.
     let frameTap = FrameTap()
     /// The part of the picture shown (and recorded), normalised with the origin at the top left.
     private(set) var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
     weak var videoView: PhoneVideoView.VideoNSView?
 
     let displayLayer = AVSampleBufferDisplayLayer()
+    private let output: VideoOutput
 
     private var session: StreamSession?
-    private var recorder: StreamRecorder?
     private var framedRecorder: FramedRecorder?
     private var formatDescription: CMVideoFormatDescription?
+    private weak var phone: PhoneController?
+    private var phoneWatch: AnyCancellable?
+    /// Set when the user stops the camera; no automatic start until they start it again.
+    private var userStopped = false
+    private var retries = 0
+    private var retryTask: Task<Void, Never>?
 
     init() {
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = NSColor.black.cgColor
+        output = VideoOutput(layer: displayLayer)
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.stop() }
@@ -58,37 +81,68 @@ final class PhoneStream: ObservableObject {
             source = .cameraOnly
             videoSize = CGSize(width: 1920, height: 1080)
             state = .streaming
+            hasPicture = true
         }
     }
 
-    var isActive: Bool { state == .starting || state == .streaming }
-
-    /// Photo/Video and the shutter drive the phone's Camera app. While Camera Only holds the
-    /// camera, the app would take it away and break the stream, so switch the preview to the
-    /// Camera App view first and run the action once that stream is up.
-    func attach(_ phone: PhoneController) {
-        phone.prepareForCameraApp = { [weak self, weak phone] action in
-            guard let self, let phone, self.source == .cameraOnly, self.isActive else { return action() }
-            self.source = .cameraApp
-            phone.report("Preview switched to Camera App: the phone's Camera app needs the camera")
-            self.start(phone: phone)
-            Task { @MainActor [weak self] in
-                for _ in 0..<40 {
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                    guard let self, self.state == .starting else { break }
-                }
-                try? await Task.sleep(nanoseconds: 800_000_000) // let the Camera app open the camera
-                action()
-            }
-        }
-    }
+    var isActive: Bool { state == .starting || state == .streaming || state == .reconnecting }
     var acceptsTouches: Bool { source == .cameraApp && state == .streaming }
+    /// In Camera Only view the Mac takes the photos and videos, so the phone's Camera app
+    /// never has to take the camera away from the stream.
+    var capturesOnMac: Bool { source == .cameraOnly && isActive }
+
+    /// Connects the phone's shutter and Photo/Video to this stream, and starts the stream
+    /// whenever the phone is plugged in.
+    func attach(_ phone: PhoneController) {
+        self.phone = phone
+        phone.macShutter = { [weak self] video in
+            guard let self, self.capturesOnMac else { return false }
+            if video { self.toggleRecording() } else { self.takePhoto() }
+            return true
+        }
+        phone.cameraAppBlocked = { [weak self] in
+            guard let self, self.capturesOnMac else { return false }
+            if self.recordingSince != nil { self.stopRecording() }
+            return true
+        }
+        phoneWatch = phone.$devices.map { _ in () }
+            .merge(with: phone.$scrcpyPath.map { _ in () })
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.phoneChanged() }
+            }
+    }
+
+    private func phoneChanged() {
+        guard !DemoMode.isOn, let phone else { return }
+        if phone.readyDevice == nil {
+            if state != .idle { stop(clearPicture: true) }
+            userStopped = false // plugging the phone back in turns the camera on again
+        } else if state == .idle, !userStopped, phone.scrcpyPath != nil {
+            start(phone: phone)
+        }
+    }
 
     // MARK: Start / stop
 
+    /// Starts (or restarts, e.g. after changing the view) the stream. Called by the user.
     func start(phone: PhoneController) {
+        userStopped = false
+        retries = 0
+        connect(phone: phone)
+    }
+
+    /// Stops the stream. Called by the user: no automatic start until they start it again.
+    func userStop() {
+        userStopped = true
+        stop(clearPicture: true)
+    }
+
+    private func connect(phone: PhoneController) {
         let source = self.source
-        stop()
+        retryTask?.cancel()
+        retryTask = nil
+        closeSession()
         guard let adb = phone.adbPath, let device = phone.readyDevice else {
             state = .failed("Connect your phone by USB first")
             return
@@ -97,17 +151,17 @@ final class PhoneStream: ObservableObject {
             state = .failed("Install scrcpy to see the phone in the app (Settings › Phone)")
             return
         }
-        state = .starting
+        if state != .reconnecting { state = .starting }
         if source == .cameraApp {
-            phone.openCamera(video: phone.videoMode)
+            phone.launchCameraApp()
         } else {
             phone.press(.home) // close the Camera app so it lets go of the camera
         }
 
         let session = StreamSession(adb: adb, scrcpy: scrcpy, serial: device.serial,
-                                    source: source == .cameraApp ? .screen : .camera(back: backCamera))
+                                    source: source == .cameraApp ? .screen : .camera(back: backCamera),
+                                    output: output)
         session.onEvent = { [weak self, weak session] event in
-            // A serial hop to the main queue keeps frames in order.
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, let session, self.session === session else { return }
@@ -121,13 +175,38 @@ final class PhoneStream: ObservableObject {
         session.start()
     }
 
-    func stop() {
+    func stop(clearPicture: Bool = true) {
+        retryTask?.cancel()
+        retryTask = nil
+        closeSession()
+        if clearPicture {
+            output.flush(keepImage: false)
+            hasPicture = false
+        }
+        state = .idle
+    }
+
+    private func closeSession() {
         stopRecording()
         session?.stop()
         session = nil
         formatDescription = nil
-        flushLayer()
-        state = .idle
+    }
+
+    /// Tries again after a growing pause (1, 2, 4, 8 s…), keeping the last picture on screen.
+    private func scheduleRetry(after failure: String) {
+        guard !userStopped, let phone, phone.readyDevice != nil, retries < 6 else {
+            state = .failed(failure)
+            return
+        }
+        retries += 1
+        state = .reconnecting
+        let delay = min(8.0, pow(2, Double(retries - 1)))
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.state == .reconnecting, let phone = self.phone else { return }
+            self.connect(phone: phone)
+        }
     }
 
     // MARK: Touch
@@ -141,94 +220,120 @@ final class PhoneStream: ObservableObject {
 
     // MARK: Framing
 
-    /// Shows only `rect` of the picture (Center Stage). Recordings made with `framed` follow it too.
+    /// Shows only `rect` of the picture (Center Stage). Photos and recordings follow it too.
     func setCrop(_ rect: CGRect) {
         crop = rect
         frameTap.crop = rect
         videoView?.applyCrop(rect)
     }
 
-    // MARK: Recording
+    // MARK: Photos and recording on the Mac
 
-    /// `framed` records what the preview shows (re-encoded, for Center Stage); otherwise the
-    /// phone's stream is saved as it arrives.
-    func startRecording(framed: Bool = false) {
-        guard state == .streaming, recorder == nil, framedRecorder == nil else { return }
-        let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0]
+    private static func newFile(in directory: FileManager.SearchPathDirectory, extension ext: String) -> URL {
+        let folder = FileManager.default.urls(for: directory, in: .userDomainMask)[0]
             .appendingPathComponent("Osmo Control", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        let url = folder.appendingPathComponent("Osmo-\(stamp).mp4")
-        if framed {
-            let framedRecorder = FramedRecorder(url: url)
-            self.framedRecorder = framedRecorder
-            frameTap.recorder = framedRecorder
-        } else {
-            recorder = StreamRecorder(url: url)
+        return folder.appendingPathComponent("Osmo-\(stamp).\(ext)")
+    }
+
+    /// Saves the next frame (as framed on screen) to Pictures › Osmo Control.
+    func takePhoto() {
+        guard state == .streaming else { return }
+        let url = Self.newFile(in: .picturesDirectory, extension: "jpg")
+        flashes += 1
+        weak var phone = self.phone
+        frameTap.captureNext { buffer, crop in
+            let saved = FramedRecorder.writePhoto(buffer, crop: crop, to: url)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    phone?.report(saved ? "Photo saved to Pictures › Osmo Control" : "Couldn't save the photo")
+                }
+            }
         }
+    }
+
+    func toggleRecording() {
+        recordingSince == nil ? startRecording() : stopRecording()
+    }
+
+    /// Records what the preview shows (with Center Stage framing) to Movies › Osmo Control.
+    func startRecording() {
+        guard state == .streaming, framedRecorder == nil else { return }
+        let recorder = FramedRecorder(url: Self.newFile(in: .moviesDirectory, extension: "mp4"))
+        framedRecorder = recorder
+        frameTap.recorder = recorder
         recordingSince = Date()
     }
 
     func stopRecording() {
-        let reveal: (URL?) -> Void = { url in
-            if let url { DispatchQueue.main.async { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
-        }
-        if let recorder {
-            self.recorder = nil
-            recorder.finish(reveal)
-        }
-        if let framedRecorder {
-            self.framedRecorder = nil
-            frameTap.recorder = nil
-            framedRecorder.finish(reveal)
-        }
+        guard let recorder = framedRecorder else { return }
+        framedRecorder = nil
+        frameTap.recorder = nil
         recordingSince = nil
+        weak var phone = self.phone
+        recorder.finish { url in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    phone?.report(url != nil ? "Video saved to Movies › Osmo Control" : "Couldn't save the video")
+                    if let url { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                }
+            }
+        }
     }
 
-    // MARK: Stream events
+    // MARK: Stream events (main thread; frames don't come here)
 
     private func handle(_ event: StreamSession.Event) {
         switch event {
         case let .failed(message):
-            stopRecording()
-            session = nil
-            if source == .cameraOnly, message.localizedCaseInsensitiveContains("camera") {
-                state = .failed("Another app on the phone took the camera. Close the phone's Camera app and try again, or use Camera App view.")
-            } else {
-                state = .failed(message)
-            }
+            closeSession()
+            let text = source == .cameraOnly && message.localizedCaseInsensitiveContains("camera")
+                ? "Another app on the phone is using the camera. Close the phone's Camera app and try again, or use Camera App view."
+                : message
+            scheduleRetry(after: text)
         case let .videoSize(size):
-            videoSize = size
+            if videoSize != size { videoSize = size }
         case let .config(description):
-            if recorder != nil || framedRecorder != nil, let old = formatDescription,
+            if framedRecorder != nil, let old = formatDescription,
                CMVideoFormatDescriptionGetDimensions(old).width != CMVideoFormatDescriptionGetDimensions(description).width {
                 stopRecording() // the picture rotated: one file per orientation
             }
             formatDescription = description
-            flushLayer()
-        case let .frame(sample, isKeyFrame):
-            if state != .streaming { state = .streaming }
-            enqueue(sample)
-            recorder?.append(sample, isKeyFrame: isKeyFrame, format: formatDescription)
+        case .firstFrame:
+            state = .streaming
+            hasPicture = true
+            retries = 0
         }
     }
+}
 
-    private func enqueue(_ sample: CMSampleBuffer) {
+/// Displays frames from the stream thread. AVSampleBufferDisplayLayer accepts frames from
+/// any thread, so they skip the main thread entirely.
+final class VideoOutput: @unchecked Sendable {
+    private let layer: AVSampleBufferDisplayLayer
+
+    init(layer: AVSampleBufferDisplayLayer) { self.layer = layer }
+
+    func display(_ sample: CMSampleBuffer) {
         if #available(macOS 14.0, *) {
-            let renderer = displayLayer.sampleBufferRenderer
+            let renderer = layer.sampleBufferRenderer
             if renderer.status == .failed { renderer.flush() }
             renderer.enqueue(sample)
         } else {
-            if displayLayer.status == .failed { displayLayer.flush() }
-            displayLayer.enqueue(sample)
+            if layer.status == .failed { layer.flush() }
+            layer.enqueue(sample)
         }
     }
 
-    private func flushLayer() {
+    /// `keepImage` leaves the last picture up until new frames arrive (no black flash).
+    func flush(keepImage: Bool) {
         if #available(macOS 14.0, *) {
-            displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+            layer.sampleBufferRenderer.flush(removingDisplayedImage: !keepImage, completionHandler: nil)
+        } else if keepImage {
+            layer.flush()
         } else {
-            displayLayer.flushAndRemoveImage()
+            layer.flushAndRemoveImage()
         }
     }
 }
@@ -240,7 +345,7 @@ final class StreamSession: @unchecked Sendable {
     enum Event {
         case videoSize(CGSize)
         case config(CMVideoFormatDescription)
-        case frame(CMSampleBuffer, isKeyFrame: Bool)
+        case firstFrame
         case failed(String)
     }
 
@@ -252,6 +357,7 @@ final class StreamSession: @unchecked Sendable {
     private let scrcpy: String
     private let serial: String
     private let source: Scrcpy.VideoSource
+    private let output: VideoOutput
     private let scid = UInt32.random(in: 1...0x7FFF_FFFF)
     private let port = UInt16.random(in: 27200...27999)
     private let lock = NSLock()
@@ -260,15 +366,24 @@ final class StreamSession: @unchecked Sendable {
     private var video: LocalSocket?
     private var control: LocalSocket?
 
-    init(adb: String, scrcpy: String, serial: String, source: Scrcpy.VideoSource) {
+    /// Work done once per app run: the scrcpy version, and which phones already have the server.
+    private static let cacheLock = NSLock()
+    private static var versions: [String: String] = [:]
+    private static var pushed: Set<String> = []
+
+    init(adb: String, scrcpy: String, serial: String, source: Scrcpy.VideoSource, output: VideoOutput) {
         self.adb = adb
         self.scrcpy = scrcpy
         self.serial = serial
         self.source = source
+        self.output = output
     }
 
     func start() {
-        Thread.detachNewThread { [self] in run() }
+        let thread = Thread { [self] in run() }
+        thread.qualityOfService = .userInteractive
+        thread.name = "Phone stream"
+        thread.start()
     }
 
     func stop() {
@@ -300,16 +415,33 @@ final class StreamSession: @unchecked Sendable {
         stop()
     }
 
+    private func scrcpyVersion() -> String? {
+        Self.cacheLock.lock()
+        let cached = Self.versions[scrcpy]
+        Self.cacheLock.unlock()
+        if let cached { return cached }
+        guard let version = Scrcpy.parseVersion(Self.runSync(scrcpy, ["--version"]).output) else { return nil }
+        Self.cacheLock.lock(); Self.versions[scrcpy] = version; Self.cacheLock.unlock()
+        return version
+    }
+
     private func run() {
-        // 1. Find the server that matches the installed scrcpy, and push it to the phone.
-        guard let version = Scrcpy.parseVersion(Self.runSync(scrcpy, ["--version"]).output) else {
+        // 1. Find the server that matches the installed scrcpy, and push it to the phone (once per run).
+        guard let version = scrcpyVersion() else {
             return fail("Couldn't read the scrcpy version — reinstall scrcpy")
         }
         guard let serverFile = Self.serverFile(scrcpy: scrcpy) else {
             return fail("scrcpy-server not found next to scrcpy — reinstall scrcpy")
         }
-        let push = Self.runSync(adb, ["-s", serial, "push", serverFile, Scrcpy.deviceServerPath])
-        guard push.status == 0 else { return fail("Couldn't copy scrcpy-server to the phone: \(push.output.lastLine)") }
+        let pushKey = "\(serial)|\(serverFile)|\(version)"
+        Self.cacheLock.lock()
+        let alreadyPushed = Self.pushed.contains(pushKey)
+        Self.cacheLock.unlock()
+        if !alreadyPushed {
+            let push = Self.runSync(adb, ["-s", serial, "push", serverFile, Scrcpy.deviceServerPath])
+            guard push.status == 0 else { return fail("Couldn't copy scrcpy-server to the phone: \(push.output.lastLine)") }
+            Self.cacheLock.lock(); Self.pushed.insert(pushKey); Self.cacheLock.unlock()
+        }
 
         // 2. Forward a local port to the server's socket and start the server.
         let forward = Self.runSync(adb, ["-s", serial, "forward", "tcp:\(port)",
@@ -320,7 +452,7 @@ final class StreamSession: @unchecked Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: adb)
         process.arguments = Scrcpy.serverArguments(serial: serial, version: version, scid: scid, source: source,
-                                                   maxSize: 1280, control: wantsControl)
+                                                   maxSize: source == .screen ? 1280 : 1920, control: wantsControl)
         let log = Pipe()
         let lastLine = PhoneController.LastLine()
         log.fileHandleForReading.readabilityHandler = { lastLine.feed($0.availableData) }
@@ -337,6 +469,8 @@ final class StreamSession: @unchecked Sendable {
             Thread.sleep(forTimeInterval: 0.1)
         }
         guard let videoSocket = connected else {
+            // The phone may have been cleaned up meanwhile: push again next time.
+            Self.cacheLock.lock(); Self.pushed.remove(pushKey); Self.cacheLock.unlock()
             return fail("The phone didn't start streaming. \(lastLine.value ?? "")".trimmingCharacters(in: .whitespaces))
         }
         lock.lock(); video = videoSocket; lock.unlock()
@@ -345,13 +479,16 @@ final class StreamSession: @unchecked Sendable {
             lock.lock(); control = c; lock.unlock()
         }
 
-        // 4. Read and decode.
+        // 4. Read, display and decode, all on this thread.
         let parser = ScrcpyStreamParser(format: Scrcpy.StreamFormat(version: version))
         var format: CMVideoFormatDescription?
         var decoder: VTDecompressionSession?
+        var sawFrame = false
+        var buffer = [UInt8](repeating: 0, count: 256 * 1024)
         defer { if let decoder { VTDecompressionSessionInvalidate(decoder) } }
         while !isStopped {
-            guard let chunk = videoSocket.read(maxLength: 256 * 1024) else {
+            let count = videoSocket.read(into: &buffer)
+            guard count > 0 else {
                 if !isStopped {
                     let reason = lastLine.value.map { ": \($0)" } ?? ""
                     fail("The phone stopped streaming\(reason)")
@@ -359,7 +496,7 @@ final class StreamSession: @unchecked Sendable {
                 return
             }
             let events: [ScrcpyStreamParser.Event]
-            do { events = try parser.feed(chunk) } catch { return fail("Unexpected data from the phone") }
+            do { events = try parser.feed(Array(buffer[0..<count])) } catch { return fail("Unexpected data from the phone") }
             for event in events {
                 switch event {
                 case let .codec(id):
@@ -372,12 +509,17 @@ final class StreamSession: @unchecked Sendable {
                     if isConfig {
                         if let f = Self.formatDescription(fromConfig: data) {
                             format = f
+                            output.flush(keepImage: true) // new shape: drop queued frames, keep the picture
                             onEvent?(.config(f))
                             if let old = decoder { VTDecompressionSessionInvalidate(old) }
                             decoder = pixelSink == nil ? nil : Self.makeDecoder(f)
                         }
                     } else if let format, let sample = Self.sampleBuffer(data, pts: pts, isKeyFrame: isKeyFrame, format: format) {
-                        onEvent?(.frame(sample, isKeyFrame: isKeyFrame))
+                        output.display(sample)
+                        if !sawFrame {
+                            sawFrame = true
+                            onEvent?(.firstFrame)
+                        }
                         if let decoder, let sink = pixelSink {
                             VTDecompressionSessionDecodeFrame(decoder, sampleBuffer: sample, flags: [], infoFlagsOut: nil) {
                                 status, _, image, time, _ in
@@ -541,11 +683,10 @@ final class LocalSocket: @unchecked Sendable {
         return n == 1
     }
 
-    func read(maxLength: Int) -> [UInt8]? {
-        var buffer = [UInt8](repeating: 0, count: maxLength)
-        let n = recv(fd, &buffer, maxLength, 0)
-        guard n > 0 else { return nil }
-        return Array(buffer[0..<n])
+    /// Reads into a buffer the caller reuses; returns the byte count, 0 when closed.
+    func read(into buffer: inout [UInt8]) -> Int {
+        let n = buffer.withUnsafeMutableBytes { recv(fd, $0.baseAddress!, $0.count, 0) }
+        return max(0, n)
     }
 
     @discardableResult
@@ -570,45 +711,7 @@ final class LocalSocket: @unchecked Sendable {
     }
 }
 
-// MARK: - Recording (H.264 passthrough into an MP4)
-
-final class StreamRecorder {
-    private let url: URL
-    private var writer: AVAssetWriter?
-    private var input: AVAssetWriterInput?
-    private var failed = false
-
-    init(url: URL) { self.url = url }
-
-    func append(_ sample: CMSampleBuffer, isKeyFrame: Bool, format: CMVideoFormatDescription?) {
-        guard !failed else { return }
-        if writer == nil {
-            guard isKeyFrame, let format else { return } // files must start on a key frame
-            do {
-                let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-                let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
-                input.expectsMediaDataInRealTime = true
-                guard writer.canAdd(input) else { failed = true; return }
-                writer.add(input)
-                guard writer.startWriting() else { failed = true; return }
-                writer.startSession(atSourceTime: CMSampleBufferGetPresentationTimeStamp(sample))
-                self.writer = writer
-                self.input = input
-            } catch {
-                failed = true
-                return
-            }
-        }
-        if let input, input.isReadyForMoreMediaData { input.append(sample) }
-    }
-
-    func finish(_ completion: @escaping (URL?) -> Void) {
-        guard let writer, let input else { return completion(nil) }
-        input.markAsFinished()
-        let url = self.url
-        writer.finishWriting { completion(writer.status == .completed ? url : nil) }
-    }
-}
+// MARK: - Frames for Center Stage, photos and recording
 
 /// Hands decoded frames to Center Stage and to a framed recording. Thread-safe.
 final class FrameTap: @unchecked Sendable {
@@ -616,6 +719,7 @@ final class FrameTap: @unchecked Sendable {
     private var _analyzer: ((CVPixelBuffer) -> Void)?
     private var _recorder: FramedRecorder?
     private var _crop = CGRect(x: 0, y: 0, width: 1, height: 1)
+    private var _snapshot: ((CVPixelBuffer, CGRect) -> Void)?
 
     var analyzer: ((CVPixelBuffer) -> Void)? {
         get { lock.lock(); defer { lock.unlock() }; return _analyzer }
@@ -630,13 +734,20 @@ final class FrameTap: @unchecked Sendable {
         set { lock.lock(); _crop = newValue; lock.unlock() }
     }
 
+    /// Hands the next decoded frame (and the crop at that moment) to `handler`, on the stream thread.
+    func captureNext(_ handler: @escaping (CVPixelBuffer, CGRect) -> Void) {
+        lock.lock(); _snapshot = handler; lock.unlock()
+    }
+
     /// Called on the stream thread for every decoded frame.
     func deliver(_ buffer: CVPixelBuffer, _ time: CMTime) {
         lock.lock()
-        let (analyzer, recorder, crop) = (_analyzer, _recorder, _crop)
+        let (analyzer, recorder, crop, snapshot) = (_analyzer, _recorder, _crop, _snapshot)
+        _snapshot = nil
         lock.unlock()
         analyzer?(buffer)
         recorder?.append(buffer, crop: crop, time: time)
+        if let snapshot { DispatchQueue.global(qos: .userInitiated).async { snapshot(buffer, crop) } }
     }
 }
 
@@ -697,16 +808,35 @@ final class FramedRecorder: @unchecked Sendable {
         guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &output) == kCVReturnSuccess,
               let output else { return }
 
-        let w = CGFloat(width), h = CGFloat(height)
+        let size = CGSize(width: CVPixelBufferGetWidth(output), height: CVPixelBufferGetHeight(output))
+        context.render(Self.framed(CIImage(cvPixelBuffer: buffer), crop: crop, size: size), to: output)
+        adaptor.append(output, withPresentationTime: time)
+    }
+
+    /// Saves one frame, cropped like the preview and scaled back to full size, as a JPEG.
+    static func writePhoto(_ buffer: CVPixelBuffer, crop: CGRect, to url: URL) -> Bool {
+        let image = framed(CIImage(cvPixelBuffer: buffer), crop: crop,
+                           size: CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer)))
+        let context = CIContext()
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return false }
+        do {
+            try context.writeJPEGRepresentation(of: image, to: url, colorSpace: space,
+                                                options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.92])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// `image` cropped to `crop` (origin top left) and scaled to `size`.
+    static func framed(_ image: CIImage, crop: CGRect, size: CGSize) -> CIImage {
+        let w = image.extent.width, h = image.extent.height
         // Core Image's origin is the bottom left; the crop's is the top left.
         let region = CGRect(x: crop.minX * w, y: (1 - crop.maxY) * h, width: crop.width * w, height: crop.height * h)
-        let outW = CGFloat(CVPixelBufferGetWidth(output)), outH = CGFloat(CVPixelBufferGetHeight(output))
-        let framed = CIImage(cvPixelBuffer: buffer)
+        return image
             .cropped(to: region)
             .transformed(by: CGAffineTransform(translationX: -region.minX, y: -region.minY))
-            .transformed(by: CGAffineTransform(scaleX: outW / region.width, y: outH / region.height))
-        context.render(framed, to: output)
-        adaptor.append(output, withPresentationTime: time)
+            .transformed(by: CGAffineTransform(scaleX: size.width / region.width, y: size.height / region.height))
     }
 
     func finish(_ completion: @escaping (URL?) -> Void) {

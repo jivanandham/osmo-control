@@ -27,103 +27,15 @@ extension View {
 
 // MARK: - Main window: every control on one screen
 
-struct ContentView: View {
-    @EnvironmentObject var store: GimbalStore
-    @EnvironmentObject var phone: PhoneController
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ControlColumn()
-                .frame(width: 360)
-            Divider()
-            VStack(spacing: 0) {
-                PhonePreview()
-                    .frame(maxHeight: .infinity)
-                Divider()
-                PhoneFooter()
-            }
-        }
-        .frame(minWidth: 1000, minHeight: 720)
-        .navigationTitle("Osmo Control")
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                PhoneBadge()
-                GimbalMenu()
-                OpenSettingsButton(tab: nil) { Label("Settings", systemImage: "gearshape") }
-                    .help("Settings (⌘,)")
-            }
-        }
-        .background(DemoSettingsOpener())
-    }
-}
-
 extension OsmoBluetooth.Status {
     var isConnecting: Bool { if case .connecting = self { return true } else { return false } }
 }
 
-/// Left side: the gimbal stick with the main actions underneath.
-struct ControlColumn: View {
-    @EnvironmentObject var store: GimbalStore
-    @EnvironmentObject var phone: PhoneController
-
-    var body: some View {
-        Group {
-            if store.isReady || store.status.isConnecting {
-                VStack(spacing: 22) {
-                    Spacer(minLength: 0)
-                    JoystickPad(vector: $store.padVector)
-                        .frame(width: 240, height: 240)
-                    HStack(spacing: 30) {
-                        RoundAction(title: "Recenter", icon: "scope") { store.recenter() }
-                            .help("Recenter (C)")
-                        ShutterButton(title: phone.videoMode ? "Record" : "Shutter") { phone.shutter() }
-                            .disabled(phone.readyDevice == nil)
-                            .help(phone.readyDevice == nil ? "Connect your phone by USB to use the shutter"
-                                                           : "Take photo / start or stop video (P)")
-                        RoundAction(title: "Stop", icon: "stop.fill") { store.stopMotion() }
-                            .help("Stop (Esc)")
-                    }
-                    Picker("Camera mode", selection: Binding(get: { phone.videoMode },
-                                                             set: { phone.openCamera(video: $0) })) {
-                        Text("Photo").tag(false)
-                        Text("Video").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 180)
-                    .disabled(phone.readyDevice == nil)
-
-                    VStack(spacing: 4) {
-                        HStack {
-                            Image(systemName: "tortoise").foregroundStyle(.secondary)
-                            SnapSlider(value: $store.maxSpeed, range: 5...180, step: 5)
-                            Image(systemName: "hare").foregroundStyle(.secondary)
-                        }
-                        Text("Top speed \(Int(store.maxSpeed))° per second")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(width: 260)
-                    Spacer(minLength: 0)
-                    Text("Arrow keys pan and tilt · Shift for fine moves · P shutter")
-                        .font(.caption).foregroundStyle(.tertiary)
-                }
-                .disabled(!store.isReady)
-            } else {
-                ConnectPanel()
-            }
-        }
-        .padding(24)
-        .frame(maxHeight: .infinity)
-    }
-}
-
-/// Shown in place of the stick until the gimbal is connected.
 struct ConnectPanel: View {
     @EnvironmentObject var store: GimbalStore
 
     var body: some View {
         VStack(spacing: 16) {
-            Spacer()
             Image(systemName: "camera.metering.center.weighted")
                 .font(.system(size: 46, weight: .light))
                 .foregroundStyle(Color.accentColor)
@@ -155,9 +67,9 @@ struct ConnectPanel: View {
                 store.isScanning ? store.stopScan() : store.startScan()
             }
             .controlSize(.small)
-            Spacer()
-            Spacer()
         }
+        .padding(20)
+        .frame(width: 320)
     }
 
     var subtitle: String {
@@ -177,68 +89,6 @@ final class MotionModel: ObservableObject {
     @Published var panMinutes = 2.0
     @Published var takePhotos = true
     @Published var photoInterval = 5.0
-}
-
-/// One quiet line under the preview: phone status, a running time-lapse, and photo actions.
-struct PhoneFooter: View {
-    @EnvironmentObject var store: GimbalStore
-    @EnvironmentObject var phone: PhoneController
-
-    var body: some View {
-        HStack(spacing: 12) {
-            if let remaining = store.timedPanRemaining {
-                Image(systemName: "timelapse").foregroundStyle(.secondary)
-                Text("Time-lapse · \(Int(remaining)) s left").monospacedDigit()
-                Button("Stop") {
-                    store.stopMotion()
-                    phone.stopIntervalCapture()
-                }
-                Divider().frame(height: 16)
-            }
-            if phone.readyDevice == nil {
-                Image(systemName: "iphone.slash").foregroundStyle(.secondary)
-                Text(phoneHint).foregroundStyle(.secondary).lineLimit(1)
-                Spacer()
-                OpenSettingsButton(tab: .phone) { Text("Set Up…") }
-            } else {
-                Text(phone.lastMessage ?? " ")
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(phone.lastMessage ?? "")
-                Spacer()
-                if phone.isBusy { ProgressView().controlSize(.small) }
-                Button {
-                    try? FileManager.default.createDirectory(at: phone.mediaFolder, withIntermediateDirectories: true)
-                    NSWorkspace.shared.open(phone.mediaFolder)
-                } label: { Image(systemName: "folder") }
-                .help("Show copied photos in Finder")
-                Menu("Copy to Mac") {
-                    ForEach([1, 5, 10, 20], id: \.self) { count in
-                        Button("Latest \(count)") { phone.fetchLatest(count: count) }
-                    }
-                } primaryAction: {
-                    phone.fetchLatest(count: 5)
-                }
-                .fixedSize()
-                .disabled(phone.isBusy)
-                .help("Copy the latest 5 photos and videos to Pictures › Osmo Control")
-            }
-        }
-        .font(.callout)
-        .controlSize(.small)
-        .padding(.horizontal, 16)
-        .frame(height: 44)
-    }
-
-    var phoneHint: String {
-        if phone.adbPath == nil { return "Phone not connected · install the Android tools to control the camera" }
-        switch phone.device?.state {
-        case .unauthorized: return "Tap Allow on the phone's USB debugging prompt"
-        case .offline: return "Unplug and reconnect the phone's USB cable"
-        default: return "Phone not connected · plug it in by USB with USB debugging on"
-        }
-    }
 }
 
 /// Settings › Motion: time-lapse and precise moves.
@@ -335,132 +185,6 @@ struct MotionSettings: View {
             text += ", about \(Int(panSeconds / model.photoInterval)) photos"
         }
         return text + "."
-    }
-}
-
-/// Right side: the phone's camera.
-struct PhonePreview: View {
-    @EnvironmentObject var phone: PhoneController
-    @EnvironmentObject var stream: PhoneStream
-    @EnvironmentObject var centerStage: CenterStage
-
-    var body: some View {
-        VStack(spacing: 10) {
-            ZStack {
-                Color.black
-                if DemoMode.isOn && stream.state == .streaming {
-                    DemoPicture()
-                } else {
-                    PhoneVideoView(stream: stream)
-                        .opacity(stream.state == .streaming ? 1 : 0)
-                }
-                if stream.state == .streaming { CenterStageBadge() }
-                if stream.state != .streaming { placeholder }
-                if let since = stream.recordingSince {
-                    VStack {
-                        HStack {
-                            RecordingBadge(since: since)
-                            Spacer()
-                        }
-                        Spacer()
-                    }
-                    .padding(10)
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-            HStack(spacing: 10) {
-                Picker("View", selection: Binding(get: { stream.source }, set: { newValue in
-                    stream.source = newValue
-                    if stream.isActive { stream.start(phone: phone) }
-                })) {
-                    ForEach(PhoneStream.Source.allCases) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .help("Camera App shows the phone's camera app and lets you tap it. Camera Only shows a clean picture; Photo, Video and the shutter switch back to Camera App, because only one app can use the camera.")
-
-                if stream.source == .cameraOnly {
-                    Picker("Lens", selection: Binding(get: { stream.backCamera }, set: { newValue in
-                        stream.backCamera = newValue
-                        if stream.isActive { stream.start(phone: phone) }
-                    })) {
-                        Text("Back").tag(true)
-                        Text("Front").tag(false)
-                    }
-                    .labelsHidden()
-                    .fixedSize()
-                } else if stream.state == .streaming {
-                    Button { phone.press(.back) } label: { Image(systemName: "chevron.backward") }
-                        .help("Back")
-                    Button { phone.press(.home) } label: { Image(systemName: "circle") }
-                        .help("Home")
-                }
-
-                Spacer()
-
-                if stream.state == .streaming {
-                    CenterStageButton()
-                    if stream.recordingSince == nil {
-                        Button { stream.startRecording(framed: centerStage.isOn) } label: { Label("Record", systemImage: "record.circle") }
-                            .help("Record this view to Movies › Osmo Control")
-                    } else {
-                        Button { stream.stopRecording() } label: { Label("Stop Recording", systemImage: "stop.circle") }
-                            .tint(.red)
-                    }
-                }
-                Button {
-                    stream.stop()
-                    phone.startLiveView(stream.source == .cameraApp ? .mirror : .camera(back: stream.backCamera, record: false))
-                } label: { Image(systemName: "macwindow.on.rectangle") }
-                    .help("Open in a separate window")
-                    .disabled(phone.readyDevice == nil || phone.scrcpyPath == nil)
-                if stream.isActive {
-                    Button("Stop") { stream.stop() }
-                } else {
-                    Button("Start") { stream.start(phone: phone) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(phone.readyDevice == nil || phone.scrcpyPath == nil)
-                }
-            }
-        }
-        .padding(16)
-    }
-
-    @ViewBuilder
-    private var placeholder: some View {
-        VStack(spacing: 10) {
-            switch stream.state {
-            case .starting:
-                ProgressView().controlSize(.large).tint(.white)
-                Text("Connecting to \(phone.device?.displayName ?? "the phone")…").foregroundStyle(.white.opacity(0.8))
-            case let .failed(message):
-                Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.yellow)
-                Text(message).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.85)).frame(maxWidth: 420)
-                Button("Try Again") { stream.start(phone: phone) }
-            default:
-                Image(systemName: phone.readyDevice == nil ? "iphone.slash" : "camera.viewfinder")
-                    .font(.system(size: 40, weight: .light))
-                    .foregroundStyle(.white.opacity(0.6))
-                Text(idleText).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.75)).frame(maxWidth: 420)
-                if phone.readyDevice != nil && phone.scrcpyPath != nil {
-                    Button("Show Camera") { stream.start(phone: phone) }
-                        .buttonStyle(.borderedProminent)
-                } else {
-                    OpenSettingsButton(tab: .phone) { Text("Set Up Phone…") }
-                }
-            }
-        }
-        .padding()
-    }
-
-    private var idleText: String {
-        if phone.readyDevice == nil { return "Connect your phone by USB to see its camera here." }
-        if phone.scrcpyPath == nil { return "Install scrcpy to see the phone's camera here (Settings › Phone)." }
-        return stream.source == .cameraApp
-            ? "See the phone's camera app here and tap it with your mouse."
-            : "See the camera picture here without the camera app."
     }
 }
 
